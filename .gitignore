@@ -1,0 +1,17 @@
+# Web
+web/node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+web/tsconfig.tsbuildinfo
+
+# Go / native
+bin/
+internal/webassets/dist/*
+!internal/webassets/dist/.gitkeep
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
