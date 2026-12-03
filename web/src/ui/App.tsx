@@ -81,13 +81,36 @@ export function App() {
     function onKeyDown(event: KeyboardEvent) {
       if (isTextInput(event.target)) return;
       const store = useEditorStore.getState();
-      if (event.key === "Escape") {
+      const mod = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+      const selected = store.selectedId
+        ? store.fields.find((field) => field.id === store.selectedId)
+        : undefined;
+      const selectedEditor = selected?.origin === "editor";
+
+      if (mod && !event.altKey && key === "z") {
+        event.preventDefault();
+        if (event.shiftKey) store.redo();
+        else store.undo();
+      } else if (mod && !event.altKey && key === "y") {
+        event.preventDefault();
+        store.redo();
+      } else if (mod && !event.altKey && key === "c" && selectedEditor) {
+        event.preventDefault();
+        store.copyField();
+      } else if (mod && !event.altKey && key === "v" && store.clipboard) {
+        event.preventDefault();
+        store.pasteField();
+      } else if (mod && !event.altKey && key === "d" && selectedEditor) {
+        event.preventDefault();
+        store.duplicateField();
+      } else if (event.key === "Escape") {
         store.setTool("select");
         store.select(null);
       } else if ((event.key === "Delete" || event.key === "Backspace") && store.selectedId) {
         event.preventDefault();
         store.removeField(store.selectedId);
-      } else if (event.key === "t" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      } else if (key === "t" && !mod && !event.altKey) {
         store.setTool("text");
       }
     }

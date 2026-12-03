@@ -156,6 +156,20 @@ test("creates a blank PDF and exports a page background", async ({ page }) => {
   await expect(page.getByTestId("page-inspector")).toContainText("Page 1");
 
   await setColorInput(page.getByTestId("page-background-color"), "#00ff00");
+  await expect(page.locator(".page-surface").first()).toHaveCSS(
+    "background-color",
+    "rgb(0, 255, 0)",
+  );
+  await page.getByTestId("undo").click();
+  await expect(page.locator(".page-surface").first()).toHaveCSS(
+    "background-color",
+    "rgb(255, 255, 255)",
+  );
+  await page.getByTestId("redo").click();
+  await expect(page.locator(".page-surface").first()).toHaveCSS(
+    "background-color",
+    "rgb(0, 255, 0)",
+  );
   await page.getByTestId("page-image-input").setInputFiles({
     name: "background.png",
     mimeType: "image/png",
@@ -182,10 +196,7 @@ test("creates a blank PDF and exports a page background", async ({ page }) => {
   expect(operators).toContain("0 1 0 rg");
   expect(operators).toContain("/Image");
 
-  const xObjects = exported
-    .getPage(0)
-    .node.Resources()
-    ?.lookup(PDFName.of("XObject"), PDFDict);
+  const xObjects = exported.getPage(0).node.Resources()?.lookup(PDFName.of("XObject"), PDFDict);
   expect(xObjects?.keys()).toHaveLength(1);
 });
 
@@ -281,11 +292,55 @@ test("shows page background color and image in the editor immediately", async ({
   await expect(page.getByTestId("remove-page-image")).toBeVisible();
   await expect
     .poll(() =>
-      page.locator(".page-surface").first().evaluate((element) => {
-        return getComputedStyle(element).backgroundImage;
-      }),
+      page
+        .locator(".page-surface")
+        .first()
+        .evaluate((element) => {
+          return getComputedStyle(element).backgroundImage;
+        }),
     )
     .toContain("blob:");
 
   expect(await cornerAlpha()).toBe(0);
+});
+
+test("undo, redo, copy, and paste text fields", async ({ page }) => {
+  const pdf = await makeSamplePdf();
+
+  await page.goto("/");
+  await expect(page.getByTestId("app")).toBeVisible();
+
+  const chooserPromise = page.waitForEvent("filechooser");
+  await page.getByTestId("open-pdf").click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({ name: "sample.pdf", mimeType: "application/pdf", buffer: pdf });
+
+  await expect(page.getByTestId("page-1")).toBeVisible();
+  const overlay = page.getByTestId("page-overlay-1");
+  const box = await overlay.boundingBox();
+  if (!box) throw new Error("overlay has no bounding box");
+
+  await page.getByTestId("tool-text").click();
+  await page.mouse.move(box.x + 40, box.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 240, box.y + 120, { steps: 8 });
+  await page.mouse.up();
+
+  await expect(page.locator("[data-field-name]")).toHaveCount(1);
+  await expect(page.locator('[data-field-name="text_1"]')).toHaveCount(1);
+
+  await page.getByTestId("copy-field").click();
+  await page.getByTestId("paste-field").click();
+  await expect(page.locator("[data-field-name]")).toHaveCount(2);
+  await expect(page.locator('[data-field-name="text_1_2"]')).toHaveCount(1);
+
+  await page.getByTestId("undo").click();
+  await expect(page.locator("[data-field-name]")).toHaveCount(1);
+  await page.getByTestId("undo").click();
+  await expect(page.locator("[data-field-name]")).toHaveCount(0);
+
+  await page.getByTestId("redo").click();
+  await expect(page.locator('[data-field-name="text_1"]')).toHaveCount(1);
+  await page.getByTestId("redo").click();
+  await expect(page.locator('[data-field-name="text_1_2"]')).toHaveCount(1);
 });

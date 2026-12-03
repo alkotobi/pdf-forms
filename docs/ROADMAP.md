@@ -25,12 +25,15 @@ Tentative. A milestone is done only when its tests and docs land and
 - Rotation-aware image placement through `coords.pageImagePlacement`.
 - `blank.test.ts`, `pageBackground.test.ts`, and a blank/background e2e.
 
-## M3 — Editing UX
+## M3 — Editing UX (in progress)
 
-- Undo/redo, duplicate, keyboard nudging, multi-select.
-- Resize handles with aspect/lock modifiers; z-order for overlap.
-- Page navigation for large documents and persisted zoom/scroll.
-- Dirty-state guard on close/open.
+- Undo/redo for fields and page backgrounds shipped. Continuous drag/resize
+  gestures are coalesced into one step.
+- Copy/paste and duplicate of editor fields shipped, with unique names and a
+  small offset; source fields are read-only and cannot be copied.
+- Remaining: keyboard nudging, multi-select, resize modifiers/aspect lock,
+  z-order for overlap, page navigation, persisted zoom/scroll, dirty-state
+  guard on close/open.
 
 ## M4 — More widgets
 

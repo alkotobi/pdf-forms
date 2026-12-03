@@ -25,6 +25,8 @@ export function FieldBox({ field, selected }: FieldBoxProps) {
   const tool = useEditorStore((state) => state.tool);
   const select = useEditorStore((state) => state.select);
   const updateField = useEditorStore((state) => state.updateField);
+  const beginHistoryGesture = useEditorStore((state) => state.beginHistoryGesture);
+  const endHistoryGesture = useEditorStore((state) => state.endHistoryGesture);
   const dragRef = useRef<DragState | null>(null);
 
   function beginDrag(
@@ -44,6 +46,7 @@ export function FieldBox({ field, selected }: FieldBoxProps) {
     const overlay = event.currentTarget.closest<HTMLElement>(".page-overlay");
     if (!overlay) return;
 
+    beginHistoryGesture();
     event.currentTarget.setPointerCapture(event.pointerId);
     dragRef.current = {
       kind,
@@ -69,7 +72,9 @@ export function FieldBox({ field, selected }: FieldBoxProps) {
   }
 
   function endDrag() {
+    if (!dragRef.current) return;
     dragRef.current = null;
+    endHistoryGesture();
   }
 
   const style = {

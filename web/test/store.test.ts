@@ -33,6 +33,10 @@ beforeEach(() => {
     selectedId: null,
     selectedPage: null,
     pageStyles: {},
+    clipboard: null,
+    past: [],
+    future: [],
+    gestureSnapshot: null,
     tool: "select",
     zoom: 1,
     loading: false,
@@ -199,5 +203,198 @@ describe("source field editing", () => {
 
     expect(useEditorStore.getState().fields).toEqual([]);
     expect(useEditorStore.getState().selectedId).toBeNull();
+  });
+});
+
+describe("undo and redo", () => {
+  it("restores field property and geometry changes", () => {
+    const editor = field({ id: "field-1", name: "text_1", origin: "editor" });
+    useEditorStore.setState({ fields: [editor], selectedId: editor.id });
+
+    const store = useEditorStore.getState();
+    store.updateField(editor.id, {
+      fontSize: 20,
+      rect: { x: 0.4, y: 0.5, w: 0.3, h: 0.2 },
+    });
+
+    expect(useEditorStore.getState().fields[0]).toMatchObject({
+      fontSize: 20,
+      rect: { x: 0.4, y: 0.5, w: 0.3, h: 0.2 },
+    });
+    expect(useEditorStore.getState().past).toHaveLength(1);
+
+    store.undo();
+    expect(useEditorStore.getState().fields[0]).toEqual(editor);
+    expect(useEditorStore.getState().past).toHaveLength(0);
+    expect(useEditorStore.getState().future).toHaveLength(1);
+
+    store.redo();
+    expect(useEditorStore.getState().fields[0]).toMatchObject({
+      fontSize: 20,
+      rect: { x: 0.4, y: 0.5, w: 0.3, h: 0.2 },
+    });
+    expect(useEditorStore.getState().past).toHaveLength(1);
+    expect(useEditorStore.getState().future).toHaveLength(0);
+  });
+
+  it("undoes and redoes adding and removing a field", () => {
+    const store = useEditorStore.getState();
+    store.addTextField(0, { x: 0.1, y: 0.1, w: 0.2, h: 0.05 });
+
+    expect(useEditorStore.getState().fields).toHaveLength(1);
+    const added = useEditorStore.getState().fields[0];
+    if (!added) throw new Error("missing added field");
+
+    store.undo();
+    expect(useEditorStore.getState().fields).toHaveLength(0);
+    store.redo();
+    expect(useEditorStore.getState().fields.map((entry) => entry.id)).toEqual([added.id]);
+
+    store.removeField(added.id);
+    expect(useEditorStore.getState().fields).toHaveLength(0);
+    store.undo();
+    expect(useEditorStore.getState().fields.map((entry) => entry.id)).toEqual([added.id]);
+  });
+
+  it("coalesces continuous gestures into one undo step", () => {
+    const editor = field({ id: "field-1", name: "text_1", origin: "editor" });
+    useEditorStore.setState({ fields: [editor], selectedId: editor.id });
+
+    const store = useEditorStore.getState();
+    store.beginHistoryGesture();
+    store.updateField(editor.id, { rect: { x: 0.2, y: 0.2, w: 0.2, h: 0.05 } });
+    store.updateField(editor.id, { rect: { x: 0.3, y: 0.3, w: 0.2, h: 0.05 } });
+
+    expect(useEditorStore.getState().past).toHaveLength(0);
+    store.endHistoryGesture();
+    expect(useEditorStore.getState().past).toHaveLength(1);
+
+    store.undo();
+    expect(useEditorStore.getState().fields[0]?.rect).toEqual(editor.rect);
+  });
+
+  it("does not record an empty gesture or selection changes", () => {
+    const first = field({ id: "field-1", name: "text_1", origin: "editor" });
+    const second = field({ id: "field-2", name: "text_2", origin: "editor" });
+    useEditorStore.setState({ fields: [first, second], selectedId: first.id });
+
+    const store = useEditorStore.getState();
+    store.beginHistoryGesture();
+    store.endHistoryGesture();
+    store.select(second.id);
+
+    expect(useEditorStore.getState().past).toHaveLength(0);
+    expect(useEditorStore.getState().selectedId).toBe(second.id);
+  });
+
+  it("undoes and redoes page background changes", () => {
+    const image = { name: "bg.png", mimeType: "image/png", bytes: new Uint8Array([1, 2]) };
+    const store = useEditorStore.getState();
+
+    store.setPageBackgroundColor(1, "#00FF00");
+    store.setPageBackgroundImage(1, image);
+    store.resetPageBackground(1);
+    expect(useEditorStore.getState().pageStyles[1]).toBeUndefined();
+    expect(useEditorStore.getState().past).toHaveLength(3);
+
+    store.undo();
+    expect(useEditorStore.getState().pageStyles[1]).toEqual({
+      backgroundColor: "#00FF00",
+      backgroundImage: image,
+    });
+    store.undo();
+    expect(useEditorStore.getState().pageStyles[1]).toEqual({ backgroundColor: "#00FF00" });
+    store.undo();
+    expect(useEditorStore.getState().pageStyles[1]).toBeUndefined();
+
+    store.redo();
+    store.redo();
+    store.redo();
+    expect(useEditorStore.getState().pageStyles[1]).toBeUndefined();
+    expect(useEditorStore.getState().past).toHaveLength(3);
+  });
+
+  it("clears redo history after a new change", () => {
+    const editor = field({ id: "field-1", name: "text_1", origin: "editor" });
+    useEditorStore.setState({ fields: [editor], selectedId: editor.id });
+
+    const store = useEditorStore.getState();
+    store.updateField(editor.id, { fontSize: 16 });
+    store.undo();
+    expect(useEditorStore.getState().future).toHaveLength(1);
+
+    store.updateField(editor.id, { fontSize: 18 });
+    expect(useEditorStore.getState().future).toHaveLength(0);
+  });
+});
+
+describe("copy, paste, and duplicate", () => {
+  it("copies an editor field and pastes a uniquely named offset clone", () => {
+    const editor = field({
+      id: "field-1",
+      name: "text_1",
+      origin: "editor",
+      rect: { x: 0.1, y: 0.1, w: 0.2, h: 0.05 },
+    });
+    useEditorStore.setState({
+      fields: [editor],
+      selectedId: editor.id,
+      selectedPage: 0,
+    });
+
+    const store = useEditorStore.getState();
+    store.copyField();
+    expect(useEditorStore.getState().clipboard?.name).toBe("text_1");
+
+    store.pasteField();
+    const fields = useEditorStore.getState().fields;
+    expect(fields).toHaveLength(2);
+    const pasted = fields[1];
+    if (!pasted) throw new Error("missing pasted field");
+    expect(pasted.id).not.toBe(editor.id);
+    expect(pasted.name).toBe("text_1_2");
+    expect(pasted.origin).toBe("editor");
+    expect(pasted.page).toBe(0);
+    expect(pasted.rect.x).toBeCloseTo(0.112);
+    expect(pasted.rect.y).toBeCloseTo(0.112);
+    expect(useEditorStore.getState().selectedId).toBe(pasted.id);
+    expect(useEditorStore.getState().past).toHaveLength(1);
+
+    store.undo();
+    expect(useEditorStore.getState().fields).toHaveLength(1);
+    store.redo();
+    expect(useEditorStore.getState().fields).toHaveLength(2);
+  });
+
+  it("does not copy source fields", () => {
+    const source = field({
+      id: "source_0",
+      name: "existing",
+      origin: "source",
+      sourceName: "existing",
+      sourceFieldIndex: 0,
+    });
+    useEditorStore.setState({ fields: [source], selectedId: source.id });
+
+    const store = useEditorStore.getState();
+    store.copyField();
+    expect(useEditorStore.getState().clipboard).toBeNull();
+
+    store.pasteField();
+    expect(useEditorStore.getState().fields).toHaveLength(1);
+    expect(useEditorStore.getState().past).toHaveLength(0);
+  });
+
+  it("duplicates the selected field in place with a new name", () => {
+    const editor = field({ id: "field-1", name: "text_1", origin: "editor" });
+    useEditorStore.setState({ fields: [editor], selectedId: editor.id });
+
+    useEditorStore.getState().duplicateField();
+
+    const fields = useEditorStore.getState().fields;
+    expect(fields).toHaveLength(2);
+    expect(fields[1]?.name).toBe("text_1_2");
+    expect(fields[1]?.page).toBe(editor.page);
+    expect(useEditorStore.getState().selectedId).toBe(fields[1]?.id);
   });
 });

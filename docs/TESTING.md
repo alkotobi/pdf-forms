@@ -35,6 +35,8 @@ contains unrelated Go packages.
   directions, clamping.
 - `geometry.test.ts` — normalized rectangle create/move/resize/clamp. Uses
   `toBeCloseTo`.
+- `history.test.ts` — snapshot capture, selection-only no-ops, stack capping,
+  and undo/redo transitions.
 - `naming.test.ts` — unique `text_1`, `text_2`, … names and collision handling.
 - `export.test.ts` — builds a PDF in memory with pdf-lib (including a rotated,
   offset-CropBox page), exports fields, reloads the bytes, and asserts the
@@ -52,7 +54,9 @@ contains unrelated Go packages.
 - `store.test.ts` — verifies source property updates/renames mark fields dirty
   and propagate to shared widgets, names stay unique, geometry stays fixed,
   deletion is rejected, and page selection/background styles are stored and
-  cleared.
+  cleared. Also covers undo/redo for field edits, add/remove, background
+  changes, gesture coalescing, redo-stack clearing, and copy/paste/duplicate
+  naming and offsets.
 - `fixtures.ts` — in-memory PDF fixtures. No binary fixtures committed.
 
 Tests are hermetic: no network, no clock dependence, no filesystem writes.
@@ -64,10 +68,12 @@ drags a text field, exports, reads the download, and verifies the exported form
 contains the field with a non-trivial rectangle. A second test opens a PDF with
 an existing text widget, renames and restyles it, exports, and verifies the
 renamed field plus the separate page annotation. It also confirms Delete does
-not remove it. A third test creates a blank US Letter PDF, sets a page
-background color and image, and verifies the exported page size and background
-content stream. Playwright owns its Vite server; do not reuse a port already in
-use.
+not remove it. A third test places and exports a text field. A fourth creates a
+blank US Letter PDF, sets a page background color and image, and verifies the
+exported page size and background content stream; it also undoes/redoes the
+color change. A fifth test creates a field, copies and pastes it, then walks
+the undo and redo stacks. Playwright owns its Vite server; do not reuse a port
+already in use.
 
 ## Go tests (`internal/webassets`)
 
@@ -85,9 +91,11 @@ Use `testing/fstest` to avoid real files. Current coverage:
    PDF.
 3. Drag a text field; move/resize it. Click a page to set a background color or
    a PNG/JPEG image; confirm it appears behind existing content.
-4. Set required/read-only, rename, change font size.
-5. Export and open the result in Preview/Acrobat; confirm the field and flags.
-6. Repeat with an existing form: select an old field, edit its name, type,
+4. Undo/redo a drag, a property edit, and a background change. Copy the field
+   and paste it; confirm the clone gets a unique name and a small offset.
+5. Set required/read-only, rename, change font size.
+6. Export and open the result in Preview/Acrobat; confirm the field and flags.
+7. Repeat with an existing form: select an old field, edit its name, type,
    flags, and colors, attempt Delete (must not remove it), then export; the
    field and value must be present with the edits applied.
 

@@ -38,9 +38,14 @@
 - `editor/geometry.ts` — pure normalized-rect helpers (create, move, resize,
   clamp).
 - `editor/naming.ts` — unique AcroForm names.
+- `editor/history.ts` — pure undo/redo snapshot stack for fields, page styles,
+  and selection. Document changes are compared by reference; selection-only
+  changes never create a step.
 - `editor/store.ts` — single zustand store: source bytes, page metadata, fields,
-  selected page, per-page background styles, tool, selection, zoom, dirty flag,
-  and actions. PDF proxies live here, never in components.
+  selected page, per-page background styles, tool, selection, zoom, clipboard,
+  undo/redo stacks, and actions. PDF proxies live here, never in components.
+  Continuous drag/resize uses `beginHistoryGesture` / `endHistoryGesture` so a
+  whole gesture becomes one undo step.
 - `pdf/blank.ts` — creates a new blank US Letter PDF with pdf-lib.
 - `pdf/colors.ts` — shared `#rrggbb` to RGB conversion for fields and pages.
 - `pdf/coords.ts` — the only normalized ↔ PDF-point transform. Handles CropBox
@@ -105,6 +110,22 @@ interface PageStyle {
 missing entry means a default white background. Images are local PNG/JPEG bytes,
 limited to 20 MB, and stretched to the CropBox. The page inspector shows the
 selected page's size and rotation.
+
+## Editing history
+
+`editor/history.ts` stores immutable `EditorSnapshot`s (`fields`, `pageStyles`,
+`selectedId`, `selectedPage`). Document actions capture the state before a
+change and record it only when `fields` or `pageStyles` actually changed;
+selection alone is ignored. Undo moves the current snapshot onto the redo stack
+and restores the previous one, so the selection follows the edit being undone.
+The stack is capped at 100 entries and cleared when a PDF opens or closes.
+
+Drag and resize are continuous: `FieldBox` calls `beginHistoryGesture` on
+pointer down and `endHistoryGesture` on pointer up/cancel. Intermediate
+`updateField` calls do not record history while a gesture is active, so one
+drag is one undo step. Copy keeps an editor field in `clipboard`; paste and
+duplicate create a new editor field with a fresh id, a unique name, and a small
+offset. Source fields cannot be copied, moved, or deleted.
 
 ## Existing fields
 

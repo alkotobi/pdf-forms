@@ -1,10 +1,19 @@
-// Editor state: loaded document, fields, selection, tool, and zoom.
+// Editor state: loaded document, fields, selection, tool, zoom, and history.
 
 import { create } from "zustand";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { loadPdfDocument } from "../pdf/document";
 import { readSourceFields } from "../pdf/sourceFields";
-import { defaultTextField } from "./fields";
+import { copyEditorField, defaultTextField, sourcePropertyPatch } from "./fields";
+import {
+  captureSnapshot,
+  recordSnapshot,
+  redoSnapshot,
+  sameDocument,
+  undoSnapshot,
+  type EditorHistory,
+  type EditorSnapshot,
+} from "./history";
 import { uniqueFieldName } from "./naming";
 import type {
   Field,
@@ -17,7 +26,6 @@ import type {
 } from "./types";
 
 const DEFAULT_PAGE_BACKGROUND = "#ffffff";
-
 interface EditorState {
   source: PdfSource | null;
   doc: PDFDocumentProxy | null;
@@ -27,6 +35,10 @@ interface EditorState {
   selectedId: string | null;
   selectedPage: number | null;
   pageStyles: Record<number, PageStyle>;
+  clipboard: Field | null;
+  past: EditorSnapshot[];
+  future: EditorSnapshot[];
+  gestureSnapshot: EditorSnapshot | null;
   tool: Tool;
   zoom: number;
   loading: boolean;
@@ -38,224 +50,346 @@ interface EditorState {
   updateField(id: string, patch: Partial<Field>): void;
   renameField(id: string, name: string): void;
   removeField(id: string): void;
+  copyField(id?: string): void;
+  pasteField(): void;
+  duplicateField(id?: string): void;
   select(id: string | null): void;
   selectPage(page: number | null): void;
   setPageBackgroundColor(page: number, color: string): void;
   setPageBackgroundImage(page: number, image: PageBackgroundImage | null): void;
   resetPageBackground(page: number): void;
+  beginHistoryGesture(): void;
+  endHistoryGesture(): void;
+  undo(): void;
+  redo(): void;
   setTool(tool: Tool): void;
   setZoom(zoom: number): void;
 }
 
-export const useEditorStore = create<EditorState>((set, get) => ({
-  source: null,
-  doc: null,
-  pages: [],
-  fields: [],
-  sourceFieldNames: [],
-  selectedId: null,
-  selectedPage: null,
-  pageStyles: {},
-  tool: "select",
-  zoom: 1,
-  loading: false,
-  error: null,
+export const useEditorStore = create<EditorState>((set, get) => {
+  function snapshot(): EditorSnapshot {
+    return captureSnapshot(get());
+  }
 
-  async openPdf(source) {
-    set({ loading: true, error: null });
-    try {
-      const { doc, pages } = await loadPdfDocument(source.bytes);
-      const imported = await readSourceFields(source.bytes, pages);
-      set({
-        source,
-        doc,
-        pages,
-        fields: imported.fields,
-        sourceFieldNames: imported.names,
-        selectedId: null,
-        selectedPage: pages.length > 0 ? 0 : null,
-        pageStyles: {},
-        tool: "select",
-        loading: false,
-      });
-    } catch (error) {
-      set({
-        loading: false,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  },
-
-  closePdf() {
-    void get().doc?.loadingTask.destroy();
-    set({
-      source: null,
-      doc: null,
-      pages: [],
-      fields: [],
-      sourceFieldNames: [],
-      selectedId: null,
-      selectedPage: null,
-      pageStyles: {},
-      error: null,
+  /** Record the pre-mutation snapshot, except while a drag/resize is active. */
+  function record(before: EditorSnapshot): void {
+    if (sameDocument(before, snapshot())) return;
+    set((state) => {
+      if (state.gestureSnapshot) return {};
+      const history = recordSnapshot({ past: state.past, future: state.future }, before);
+      return { past: history.past, future: history.future };
     });
-  },
+  }
 
-  addTextField(page, rect) {
-    const field = defaultTextField(page, rect, get().fields, get().sourceFieldNames);
-    set((state) => ({
-      fields: [...state.fields, field],
-      selectedId: field.id,
-      tool: "select",
-    }));
-  },
+  function restore(result: { history: EditorHistory; snapshot: EditorSnapshot }): void {
+    set({
+      fields: result.snapshot.fields,
+      pageStyles: result.snapshot.pageStyles,
+      selectedId: result.snapshot.selectedId,
+      selectedPage: result.snapshot.selectedPage,
+      past: result.history.past,
+      future: result.history.future,
+      gestureSnapshot: null,
+    });
+  }
 
-  updateField(id, patch) {
-    const target = get().fields.find((field) => field.id === id);
-    if (!target) return;
-    if (target.origin === "source") {
-      const allowed: Partial<Field> = {};
-      if (patch.type === "text" || patch.type === "multiline") allowed.type = patch.type;
-      if (patch.fontSize !== undefined && Number.isFinite(patch.fontSize)) {
-        allowed.fontSize = Math.max(0, patch.fontSize);
+  return {
+    source: null,
+    doc: null,
+    pages: [],
+    fields: [],
+    sourceFieldNames: [],
+    selectedId: null,
+    selectedPage: null,
+    pageStyles: {},
+    clipboard: null,
+    past: [],
+    future: [],
+    gestureSnapshot: null,
+    tool: "select",
+    zoom: 1,
+    loading: false,
+    error: null,
+
+    async openPdf(source) {
+      set({ loading: true, error: null });
+      try {
+        const { doc, pages } = await loadPdfDocument(source.bytes);
+        const imported = await readSourceFields(source.bytes, pages);
+        set({
+          source,
+          doc,
+          pages,
+          fields: imported.fields,
+          sourceFieldNames: imported.names,
+          selectedId: null,
+          selectedPage: pages.length > 0 ? 0 : null,
+          pageStyles: {},
+          clipboard: null,
+          past: [],
+          future: [],
+          gestureSnapshot: null,
+          tool: "select",
+          loading: false,
+        });
+      } catch (error) {
+        set({
+          loading: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
-      if (patch.borderWidth !== undefined && Number.isFinite(patch.borderWidth)) {
-        allowed.borderWidth = Math.min(8, Math.max(0, patch.borderWidth));
-      }
-      if (patch.borderColor !== undefined) allowed.borderColor = patch.borderColor;
-      if (patch.backgroundColor !== undefined) allowed.backgroundColor = patch.backgroundColor;
-      if (patch.textColor !== undefined) allowed.textColor = patch.textColor;
-      if (patch.required !== undefined) allowed.required = patch.required;
-      if (patch.readOnly !== undefined) allowed.readOnly = patch.readOnly;
-      if (Object.keys(allowed).length === 0) return;
+    },
 
-      const sourceFieldIndex = target.sourceFieldIndex;
+    closePdf() {
+      void get().doc?.loadingTask.destroy();
+      set({
+        source: null,
+        doc: null,
+        pages: [],
+        fields: [],
+        sourceFieldNames: [],
+        selectedId: null,
+        selectedPage: null,
+        pageStyles: {},
+        clipboard: null,
+        past: [],
+        future: [],
+        gestureSnapshot: null,
+        error: null,
+      });
+    },
+
+    addTextField(page, rect) {
+      const field = defaultTextField(page, rect, get().fields, get().sourceFieldNames);
+      const before = snapshot();
       set((state) => ({
-        fields: state.fields.map((field) => {
-          const sameSource =
-            sourceFieldIndex !== undefined &&
-            field.origin === "source" &&
-            field.sourceFieldIndex === sourceFieldIndex;
-          return field.id === id || sameSource
-            ? { ...field, ...allowed, sourceDirty: true }
-            : field;
-        }),
+        fields: [...state.fields, field],
+        selectedId: field.id,
+        tool: "select",
       }));
-      return;
-    }
+      record(before);
+    },
 
-    set((state) => ({
-      fields: state.fields.map((field) => (field.id === id ? { ...field, ...patch } : field)),
-    }));
-  },
+    updateField(id, patch) {
+      const target = get().fields.find((field) => field.id === id);
+      if (!target) return;
+      const before = snapshot();
 
-  renameField(id, name) {
-    const target = get().fields.find((field) => field.id === id);
-    if (!target) return;
-    const trimmed = name.trim();
-    if (!trimmed) return;
+      if (target.origin === "source") {
+        const allowed = sourcePropertyPatch(patch);
+        if (Object.keys(allowed).length === 0) return;
 
-    if (target.origin === "source") {
-      const sourceFieldIndex = target.sourceFieldIndex;
-      const sameSource = (field: Field) =>
-        sourceFieldIndex !== undefined &&
-        field.origin === "source" &&
-        field.sourceFieldIndex === sourceFieldIndex;
-      const others = get().fields.filter((field) => !(field.id === id || sameSource(field)));
-      const reservedSourceNames =
-        target.sourceName !== undefined
-          ? get().sourceFieldNames.filter((fieldName) => fieldName !== target.sourceName)
-          : get().sourceFieldNames;
+        const sourceFieldIndex = target.sourceFieldIndex;
+        set((state) => ({
+          fields: state.fields.map((field) => {
+            const sameSource =
+              sourceFieldIndex !== undefined &&
+              field.origin === "source" &&
+              field.sourceFieldIndex === sourceFieldIndex;
+            return field.id === id || sameSource
+              ? { ...field, ...allowed, sourceDirty: true }
+              : field;
+          }),
+        }));
+        record(before);
+        return;
+      }
+
+      set((state) => ({
+        fields: state.fields.map((field) => (field.id === id ? { ...field, ...patch } : field)),
+      }));
+      record(before);
+    },
+
+    renameField(id, name) {
+      const target = get().fields.find((field) => field.id === id);
+      if (!target) return;
+      const trimmed = name.trim();
+      if (!trimmed) return;
+
+      if (target.origin === "source") {
+        const before = snapshot();
+        const sourceFieldIndex = target.sourceFieldIndex;
+        const sameSource = (field: Field) =>
+          sourceFieldIndex !== undefined &&
+          field.origin === "source" &&
+          field.sourceFieldIndex === sourceFieldIndex;
+        const others = get().fields.filter((field) => !(field.id === id || sameSource(field)));
+        const reservedSourceNames =
+          target.sourceName !== undefined
+            ? get().sourceFieldNames.filter((fieldName) => fieldName !== target.sourceName)
+            : get().sourceFieldNames;
+        const unique = uniqueFieldName(trimmed, [
+          ...others.map((field) => field.name),
+          ...reservedSourceNames,
+        ]);
+        set((state) => ({
+          fields: state.fields.map((field) =>
+            field.id === id || sameSource(field)
+              ? { ...field, name: unique, sourceDirty: true }
+              : field,
+          ),
+        }));
+        record(before);
+        return;
+      }
+
+      const others = get().fields.filter((field) => field.id !== id);
       const unique = uniqueFieldName(trimmed, [
         ...others.map((field) => field.name),
-        ...reservedSourceNames,
+        ...get().sourceFieldNames,
       ]);
+      get().updateField(id, { name: unique });
+    },
+
+    removeField(id) {
+      const target = get().fields.find((field) => field.id === id);
+      if (!target || target.origin === "source") return;
+      const before = snapshot();
       set((state) => ({
-        fields: state.fields.map((field) =>
-          field.id === id || sameSource(field)
-            ? { ...field, name: unique, sourceDirty: true }
-            : field,
-        ),
+        fields: state.fields.filter((field) => field.id !== id),
+        selectedId: state.selectedId === id ? null : state.selectedId,
       }));
-      return;
-    }
+      record(before);
+    },
 
-    const others = get().fields.filter((field) => field.id !== id);
-    const unique = uniqueFieldName(trimmed, [
-      ...others.map((field) => field.name),
-      ...get().sourceFieldNames,
-    ]);
-    get().updateField(id, { name: unique });
-  },
+    copyField(id) {
+      const targetId = id ?? get().selectedId;
+      if (!targetId) return;
+      const field = get().fields.find((candidate) => candidate.id === targetId);
+      if (!field || field.origin !== "editor") return;
+      set({ clipboard: { ...field, rect: { ...field.rect } } });
+    },
 
-  removeField(id) {
-    const target = get().fields.find((field) => field.id === id);
-    if (!target || target.origin === "source") return;
-    set((state) => ({
-      fields: state.fields.filter((field) => field.id !== id),
-      selectedId: state.selectedId === id ? null : state.selectedId,
-    }));
-  },
+    pasteField() {
+      const clipboard = get().clipboard;
+      if (!clipboard) return;
+      const page = get().selectedPage ?? clipboard.page;
+      const field = copyEditorField(clipboard, page, get().fields, get().sourceFieldNames);
+      const before = snapshot();
+      set((state) => ({
+        fields: [...state.fields, field],
+        selectedId: field.id,
+        selectedPage: page,
+      }));
+      record(before);
+    },
 
-  select(id) {
-    const field = id ? get().fields.find((candidate) => candidate.id === id) : undefined;
-    set({ selectedId: id, selectedPage: field ? field.page : get().selectedPage });
-  },
+    duplicateField(id) {
+      const targetId = id ?? get().selectedId;
+      if (!targetId) return;
+      const field = get().fields.find((candidate) => candidate.id === targetId);
+      if (!field || field.origin !== "editor") return;
+      const copy = copyEditorField(field, field.page, get().fields, get().sourceFieldNames);
+      const before = snapshot();
+      set((state) => ({
+        fields: [...state.fields, copy],
+        selectedId: copy.id,
+        selectedPage: copy.page,
+      }));
+      record(before);
+    },
 
-  selectPage(page) {
-    set({ selectedPage: page, selectedId: null });
-  },
+    select(id) {
+      const field = id ? get().fields.find((candidate) => candidate.id === id) : undefined;
+      set({ selectedId: id, selectedPage: field ? field.page : get().selectedPage });
+    },
 
-  setPageBackgroundColor(page, color) {
-    const normalized = color.trim();
-    if (!/^#[0-9a-f]{6}$/i.test(normalized)) return;
-    set((state) => ({
-      pageStyles: {
-        ...state.pageStyles,
-        [page]: {
-          ...(state.pageStyles[page] ?? { backgroundColor: DEFAULT_PAGE_BACKGROUND }),
-          backgroundColor: normalized,
-        },
-      },
-    }));
-  },
+    selectPage(page) {
+      set({ selectedPage: page, selectedId: null });
+    },
 
-  setPageBackgroundImage(page, image) {
-    set((state) => {
-      const current = state.pageStyles[page] ?? {
-        backgroundColor: DEFAULT_PAGE_BACKGROUND,
-      };
-      if (image) {
-        return {
-          pageStyles: {
-            ...state.pageStyles,
-            [page]: { ...current, backgroundImage: image },
+    setPageBackgroundColor(page, color) {
+      const normalized = color.trim();
+      if (!/^#[0-9a-f]{6}$/i.test(normalized)) return;
+      const before = snapshot();
+      set((state) => ({
+        pageStyles: {
+          ...state.pageStyles,
+          [page]: {
+            ...(state.pageStyles[page] ?? { backgroundColor: DEFAULT_PAGE_BACKGROUND }),
+            backgroundColor: normalized,
           },
+        },
+      }));
+      record(before);
+    },
+
+    setPageBackgroundImage(page, image) {
+      const before = snapshot();
+      set((state) => {
+        const current = state.pageStyles[page] ?? {
+          backgroundColor: DEFAULT_PAGE_BACKGROUND,
         };
-      }
-      const next = { ...state.pageStyles };
-      if (current.backgroundColor === DEFAULT_PAGE_BACKGROUND) {
+        if (image) {
+          return {
+            pageStyles: {
+              ...state.pageStyles,
+              [page]: { ...current, backgroundImage: image },
+            },
+          };
+        }
+        if (!state.pageStyles[page]) return {};
+        const next = { ...state.pageStyles };
+        if (current.backgroundColor === DEFAULT_PAGE_BACKGROUND) {
+          delete next[page];
+        } else {
+          next[page] = { backgroundColor: current.backgroundColor };
+        }
+        return { pageStyles: next };
+      });
+      record(before);
+    },
+
+    resetPageBackground(page) {
+      if (!get().pageStyles[page]) return;
+      const before = snapshot();
+      set((state) => {
+        const next = { ...state.pageStyles };
         delete next[page];
-      } else {
-        next[page] = { backgroundColor: current.backgroundColor };
+        return { pageStyles: next };
+      });
+      record(before);
+    },
+
+    beginHistoryGesture() {
+      if (!get().gestureSnapshot) set({ gestureSnapshot: snapshot() });
+    },
+
+    endHistoryGesture() {
+      const before = get().gestureSnapshot;
+      if (!before) return;
+      const after = snapshot();
+      if (sameDocument(before, after)) {
+        set({ gestureSnapshot: null });
+        return;
       }
-      return { pageStyles: next };
-    });
-  },
+      set((state) => {
+        const history = recordSnapshot({ past: state.past, future: state.future }, before);
+        return {
+          gestureSnapshot: null,
+          past: history.past,
+          future: history.future,
+        };
+      });
+    },
 
-  resetPageBackground(page) {
-    set((state) => {
-      const next = { ...state.pageStyles };
-      delete next[page];
-      return { pageStyles: next };
-    });
-  },
+    undo() {
+      const result = undoSnapshot({ past: get().past, future: get().future }, snapshot());
+      if (result) restore(result);
+    },
 
-  setTool(tool) {
-    set({ tool });
-  },
+    redo() {
+      const result = redoSnapshot({ past: get().past, future: get().future }, snapshot());
+      if (result) restore(result);
+    },
 
-  setZoom(zoom) {
-    set({ zoom: Math.min(4, Math.max(0.25, zoom)) });
-  },
-}));
+    setTool(tool) {
+      set({ tool });
+    },
+
+    setZoom(zoom) {
+      set({ zoom: Math.min(4, Math.max(0.25, zoom)) });
+    },
+  };
+});

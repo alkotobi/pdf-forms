@@ -16,9 +16,19 @@ export function Toolbar({ busy, onNew, onOpen, onFit, onExport }: ToolbarProps) 
   const fields = useEditorStore((state) => state.fields);
   const tool = useEditorStore((state) => state.tool);
   const zoom = useEditorStore((state) => state.zoom);
+  const selectedId = useEditorStore((state) => state.selectedId);
+  const clipboard = useEditorStore((state) => state.clipboard);
+  const canUndo = useEditorStore((state) => state.past.length > 0);
+  const canRedo = useEditorStore((state) => state.future.length > 0);
   const setTool = useEditorStore((state) => state.setTool);
   const setZoom = useEditorStore((state) => state.setZoom);
+  const undo = useEditorStore((state) => state.undo);
+  const redo = useEditorStore((state) => state.redo);
+  const copyField = useEditorStore((state) => state.copyField);
+  const pasteField = useEditorStore((state) => state.pasteField);
 
+  const selected = fields.find((field) => field.id === selectedId);
+  const canCopy = selected?.origin === "editor";
   const canExport = source !== null && !busy;
 
   return (
@@ -64,6 +74,48 @@ export function Toolbar({ busy, onNew, onOpen, onFit, onExport }: ToolbarProps) 
           data-testid="tool-text"
         >
           Text
+        </button>
+      </div>
+
+      <div className="tool-group" role="group" aria-label="History">
+        <button
+          type="button"
+          className="button"
+          onClick={undo}
+          disabled={!source || !canUndo}
+          data-testid="undo"
+        >
+          Undo
+        </button>
+        <button
+          type="button"
+          className="button"
+          onClick={redo}
+          disabled={!source || !canRedo}
+          data-testid="redo"
+        >
+          Redo
+        </button>
+      </div>
+
+      <div className="tool-group" role="group" aria-label="Clipboard">
+        <button
+          type="button"
+          className="button"
+          onClick={() => copyField()}
+          disabled={!canCopy}
+          data-testid="copy-field"
+        >
+          Copy
+        </button>
+        <button
+          type="button"
+          className="button"
+          onClick={pasteField}
+          disabled={!source || clipboard === null}
+          data-testid="paste-field"
+        >
+          Paste
         </button>
       </div>
 
