@@ -1,6 +1,7 @@
 // Field defaults shared by the store and tests.
 
 import { clampRect } from "./geometry";
+import { isFontFamily } from "./fonts";
 import { uniqueFieldName } from "./naming";
 import type { Field, Rect } from "./types";
 
@@ -20,6 +21,11 @@ export function sourcePropertyPatch(patch: Partial<Field>): Partial<Field> {
   if (patch.fontSize !== undefined && Number.isFinite(patch.fontSize)) {
     allowed.fontSize = Math.max(0, patch.fontSize);
   }
+  if (patch.fontFamily !== undefined && isFontFamily(patch.fontFamily)) {
+    allowed.fontFamily = patch.fontFamily;
+  }
+  if (patch.bold !== undefined) allowed.bold = patch.bold;
+  if (patch.italic !== undefined) allowed.italic = patch.italic;
   if (patch.borderWidth !== undefined && Number.isFinite(patch.borderWidth)) {
     allowed.borderWidth = Math.min(8, Math.max(0, patch.borderWidth));
   }
@@ -80,9 +86,47 @@ export function defaultTextField(
     required: false,
     readOnly: false,
     fontSize: 12,
+    fontFamily: "Helvetica",
+    bold: false,
+    italic: false,
     borderWidth: 0,
     borderColor: "#808080",
     backgroundColor: "#ffffff",
     textColor: "#000000",
   };
+}
+
+export function defaultBarcodeField(
+  page: number,
+  rect: Rect,
+  existing: Field[],
+  reservedNames: Iterable<string> = [],
+): Field {
+  const count = existing.filter((field) => field.type === "barcode").length;
+  return {
+    id: nextFieldId(),
+    name: uniqueFieldName(`Barcode${count + 1}`, [
+      ...existing.map((field) => field.name),
+      ...reservedNames,
+    ]),
+    type: "barcode",
+    origin: "editor",
+    page,
+    rect: clampRect(rect),
+    required: false,
+    readOnly: false,
+    fontSize: 12,
+    fontFamily: "Helvetica",
+    bold: false,
+    italic: false,
+    borderWidth: 0,
+    borderColor: "#808080",
+    backgroundColor: "#ffffff",
+    textColor: "#000000",
+    barcodeFormat: "qr",
+  };
+}
+
+export function isBarcodeSourceCandidate(field: Field): boolean {
+  return field.origin === "editor" && (field.type === "text" || field.type === "multiline");
 }

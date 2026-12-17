@@ -15,7 +15,9 @@ import {
 import type { Field, PageMeta, PageStyle } from "../editor/types";
 import { hexToComponents, hexToRgb } from "./colors";
 import { normalizeRotation, normalizedToPdfRect } from "./coords";
+import { standardFontFor } from "./fonts";
 import { applyPageBackgrounds } from "./pageBackground";
+import { drawBarcodeOnPage } from "./barcode";
 
 export { hexToRgb } from "./colors";
 
@@ -43,41 +45,17 @@ const DEFAULT_BORDER_COLOR: [number, number, number] = [0.5, 0.5, 0.5];
 const DEFAULT_BACKGROUND_COLOR: [number, number, number] = [1, 1, 1];
 const DEFAULT_TEXT_COLOR: [number, number, number] = [0, 0, 0];
 
-const SOURCE_FONT_BY_ALIAS: Record<string, StandardFonts> = {
-  Helvetica: StandardFonts.Helvetica,
-  Helv: StandardFonts.Helvetica,
-  Arial: StandardFonts.Helvetica,
-  "Helvetica-Bold": StandardFonts.HelveticaBold,
-  HeBo: StandardFonts.HelveticaBold,
-  "Helvetica-Oblique": StandardFonts.HelveticaOblique,
-  HeOb: StandardFonts.HelveticaOblique,
-  "Helvetica-BoldOblique": StandardFonts.HelveticaBoldOblique,
-  HeBO: StandardFonts.HelveticaBoldOblique,
-  "Times-Roman": StandardFonts.TimesRoman,
-  Times: StandardFonts.TimesRoman,
-  TiRo: StandardFonts.TimesRoman,
-  "Times-Bold": StandardFonts.TimesRomanBold,
-  TiBo: StandardFonts.TimesRomanBold,
-  "Times-Italic": StandardFonts.TimesRomanItalic,
-  TiIt: StandardFonts.TimesRomanItalic,
-  "Times-BoldItalic": StandardFonts.TimesRomanBoldItalic,
-  TiBI: StandardFonts.TimesRomanBoldItalic,
-  Courier: StandardFonts.Courier,
-  Cour: StandardFonts.Courier,
-  CoRo: StandardFonts.Courier,
-  "Courier-Bold": StandardFonts.CourierBold,
-  CoBo: StandardFonts.CourierBold,
-  "Courier-Oblique": StandardFonts.CourierOblique,
-  CoOb: StandardFonts.CourierOblique,
-  "Courier-BoldOblique": StandardFonts.CourierBoldOblique,
-  CoBO: StandardFonts.CourierBoldOblique,
-  Symbol: StandardFonts.Symbol,
-  ZapfDingbats: StandardFonts.ZapfDingbats,
-};
+type FontLoader = (name: StandardFonts) => Promise<PDFFont>;
 
-function sourceFont(da: string | undefined): StandardFonts {
-  const match = /\/([^\s/]+)\s+[-\d.]+\s+Tf\b/.exec(da ?? "");
-  return (match?.[1] && SOURCE_FONT_BY_ALIAS[match[1]]) || StandardFonts.Helvetica;
+function createFontLoader(doc: PDFDocument): FontLoader {
+  const fonts = new Map<StandardFonts, PDFFont>();
+  return async (name) => {
+    const cached = fonts.get(name);
+    if (cached) return cached;
+    const font = await doc.embedFont(name);
+    fonts.set(name, font);
+    return font;
+  };
 }
 
 interface AnnotationInfo {
@@ -128,10 +106,7 @@ function collectAnnotations(doc: PDFDocument): AnnotationInfo[] {
   return annotations;
 }
 
-function rectsMatch(
-  a: AnnotationInfo["rect"],
-  b: AnnotationInfo["rect"],
-): boolean {
+function rectsMatch(a: AnnotationInfo["rect"], b: AnnotationInfo["rect"]): boolean {
   if (!a || !b) return false;
   const tolerance = 1;
   return (
@@ -153,6 +128,7 @@ async function applySourceFieldEdits(
   doc: PDFDocument,
   form: ReturnType<PDFDocument["getForm"]>,
   fields: Field[],
+  fontFor: FontLoader,
 ): Promise<void> {
   const edited = fields.filter((field) => field.origin === "source" && field.sourceDirty);
   if (edited.length === 0) return;
@@ -171,15 +147,6 @@ async function applySourceFieldEdits(
     }
     editsByIndex.set(index, field);
   }
-
-  const fonts = new Map<StandardFonts, PDFFont>();
-  const fontFor = async (name: StandardFonts): Promise<PDFFont> => {
-    const cached = fonts.get(name);
-    if (cached) return cached;
-    const font = await doc.embedFont(name);
-    fonts.set(name, font);
-    return font;
-  };
 
   const names = new Set(formFields.map((field) => field.getName()));
   for (const [index, field] of editsByIndex) {
@@ -211,7 +178,7 @@ async function applySourceFieldEdits(
     if (field.readOnly) target.enableReadOnly();
     else target.disableReadOnly();
 
-    const font = await fontFor(sourceFont(target.acroField.getDefaultAppearance()));
+    const font = await fontFor(standardFontFor(field.fontFamily, field.bold, field.italic));
     const borderWidth = Number.isFinite(field.borderWidth)
       ? Math.min(8, Math.max(0, field.borderWidth))
       : 0;
@@ -281,6 +248,21 @@ async function applySourceFieldEdits(
   }
 }
 
+function findTextFieldByName(
+  form: ReturnType<PDFDocument["getForm"]>,
+  ...names: string[]
+): PDFTextField | undefined {
+  for (const name of names) {
+    try {
+      const field = form.getFieldMaybe(name);
+      if (field instanceof PDFTextField) return field;
+    } catch {
+      // try next
+    }
+  }
+  return undefined;
+}
+
 function addTextField(
   form: ReturnType<PDFDocument["getForm"]>,
   field: Field,
@@ -313,6 +295,36 @@ function addTextField(
   textField.updateAppearances(font);
 }
 
+function getGeometry(
+  pdfPages: PDFPage[],
+  pages: PageMeta[],
+  field: Field,
+): PageGeometry {
+  const page = pdfPages[field.page];
+  const meta = pages[field.page];
+  if (!page || !meta) {
+    throw new Error(`field "${field.name}" targets missing page ${field.page + 1}`);
+  }
+  const geometry: PageGeometry = {
+    page,
+    crop: page.getCropBox(),
+    rotation: normalizeRotation(page.getRotation().angle),
+  };
+  assertSameGeometry(meta, geometry, field);
+  return geometry;
+}
+
+function barcodeValueFor(
+  field: Field,
+  fields: Field[],
+  previewValues: Record<string, string>,
+): string {
+  if (!field.sourceFieldId) return "";
+  const source = fields.find((candidate) => candidate.id === field.sourceFieldId);
+  if (!source) return "";
+  return previewValues[field.sourceFieldId] ?? source.defaultValue ?? "";
+}
+
 /**
  * Build a new PDF with `fields` added to `original`. Existing form fields in
  * the source document are preserved; fields added by the editor are created
@@ -326,9 +338,9 @@ export async function exportPdf(
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.load(original);
   const form = doc.getForm();
-  await applySourceFieldEdits(doc, form, fields);
+  const fontFor = createFontLoader(doc);
+  await applySourceFieldEdits(doc, form, fields, fontFor);
   await applyPageBackgrounds(doc, pageStyles);
-  const font = await doc.embedFont(StandardFonts.Helvetica);
   const pdfPages = doc.getPages();
   const sourceNames = new Set([
     ...form.getFields().map((field) => field.getName()),
@@ -346,26 +358,90 @@ export async function exportPdf(
     }
     names.add(field.name);
 
-    const page = pdfPages[field.page];
-    const meta = pages[field.page];
-    if (!page || !meta) {
-      throw new Error(`field "${field.name}" targets missing page ${field.page + 1}`);
-    }
-
-    const geometry: PageGeometry = {
-      page,
-      crop: page.getCropBox(),
-      rotation: normalizeRotation(page.getRotation().angle),
-    };
-    assertSameGeometry(meta, geometry, field);
+    const geometry = getGeometry(pdfPages, pages, field);
 
     if (field.type === "text" || field.type === "multiline") {
+      const font = await fontFor(standardFontFor(field.fontFamily, field.bold, field.italic));
       addTextField(form, field, geometry, font);
+    } else if (field.type === "barcode") {
+      // Barcode is a visual field (no AcroForm widget); bake a static placeholder/value.
+      const rect = normalizedToPdfRect(field.rect, geometry.crop, geometry.rotation);
+      drawBarcodeOnPage(geometry.page, rect, "", field.barcodeFormat ?? "qr");
     } else {
       throw new Error(`field type "${field.type}" is not exported yet (${field.name})`);
     }
   }
 
+  return doc.save({ useObjectStreams: false });
+}
+
+export async function exportFilledPdf(
+  original: Uint8Array,
+  pages: PageMeta[],
+  fields: Field[],
+  pageStyles: Record<number, PageStyle> = {},
+  previewValues: Record<string, string> = {},
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(original);
+  const form = doc.getForm();
+  const fontFor = createFontLoader(doc);
+  await applySourceFieldEdits(doc, form, fields, fontFor);
+  await applyPageBackgrounds(doc, pageStyles);
+  const pdfPages = doc.getPages();
+  const sourceNames = new Set([
+    ...form.getFields().map((field) => field.getName()),
+    ...fields.filter((field) => field.origin === "source").map((field) => field.name),
+  ]);
+  const names = new Set<string>();
+
+  for (const field of fields) {
+    if (field.origin === "source") continue;
+    if (names.has(field.name)) {
+      throw new Error(`duplicate field name: ${field.name}`);
+    }
+    if (sourceNames.has(field.name)) {
+      throw new Error(`field name "${field.name}" already exists in the source PDF`);
+    }
+    names.add(field.name);
+
+    const geometry = getGeometry(pdfPages, pages, field);
+
+    if (field.type === "text" || field.type === "multiline") {
+      const font = await fontFor(standardFontFor(field.fontFamily, field.bold, field.italic));
+      const value = previewValues[field.id] ?? field.defaultValue ?? "";
+      addTextField(form, { ...field, defaultValue: value }, geometry, font);
+    } else if (field.type === "barcode") {
+      const rect = normalizedToPdfRect(field.rect, geometry.crop, geometry.rotation);
+      drawBarcodeOnPage(
+        geometry.page,
+        rect,
+        barcodeValueFor(field, fields, previewValues),
+        field.barcodeFormat ?? "qr",
+      );
+    } else {
+      throw new Error(`field type "${field.type}" is not exported yet (${field.name})`);
+    }
+  }
+
+  // Apply preview values to edited source text fields too.
+  for (const field of fields) {
+    if (field.origin !== "source") continue;
+    if (field.type !== "text" && field.type !== "multiline") continue;
+    const value = previewValues[field.id];
+    if (value === undefined) continue;
+    const target = findTextFieldByName(form, field.sourceName ?? field.name, field.name);
+    if (target) {
+      try {
+        target.setText(value);
+        const font = await fontFor(standardFontFor(field.fontFamily, field.bold, field.italic));
+        target.updateAppearances(font);
+      } catch {
+        // ignore if appearance update fails for this source field
+      }
+    }
+  }
+
+  form.flatten();
   return doc.save({ useObjectStreams: false });
 }
 

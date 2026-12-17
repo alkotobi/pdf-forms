@@ -23,6 +23,7 @@ interface FieldBoxProps {
 
 export function FieldBox({ field, selected }: FieldBoxProps) {
   const tool = useEditorStore((state) => state.tool);
+  const mode = useEditorStore((state) => state.mode);
   const select = useEditorStore((state) => state.select);
   const updateField = useEditorStore((state) => state.updateField);
   const beginHistoryGesture = useEditorStore((state) => state.beginHistoryGesture);
@@ -34,6 +35,11 @@ export function FieldBox({ field, selected }: FieldBoxProps) {
     kind: "move" | "resize",
     handle?: ResizeHandle,
   ) {
+    if (mode !== "design") {
+      event.stopPropagation();
+      select(field.id);
+      return;
+    }
     if (field.origin === "source") {
       event.stopPropagation();
       select(field.id);
@@ -85,13 +91,15 @@ export function FieldBox({ field, selected }: FieldBoxProps) {
   };
 
   const isSource = field.origin === "source";
+  const isBarcode = field.type === "barcode";
 
   return (
     <div
-      className={`field-box${selected ? " is-selected" : ""}${isSource ? " is-source" : ""}`}
+      className={`field-box${selected ? " is-selected" : ""}${isSource ? " is-source" : ""}${isBarcode ? " is-barcode" : ""}`}
       style={style}
       data-testid={`field-${field.id}`}
       data-field-name={field.name}
+      data-field-type={field.type}
       onPointerDown={(event) => beginDrag(event, "move")}
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
@@ -101,13 +109,15 @@ export function FieldBox({ field, selected }: FieldBoxProps) {
       <span className="field-label">
         {field.name}
         {isSource ? <span className="field-origin">existing</span> : null}
+        {isBarcode ? <span className="field-origin">{field.barcodeFormat === "code128" ? "128" : "QR"}</span> : null}
       </span>
       {isSource && field.defaultValue ? (
         <span className="field-value" title={field.defaultValue}>
           {field.defaultValue}
         </span>
       ) : null}
-      {selected && !isSource
+      {isBarcode ? <span className="field-value">{field.sourceFieldId ? "Linked" : "No source field"}</span> : null}
+      {selected && !isSource && mode === "design"
         ? HANDLES.map((handle) => (
             <span
               key={handle}

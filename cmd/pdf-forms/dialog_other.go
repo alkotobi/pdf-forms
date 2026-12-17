@@ -15,3 +15,15 @@ func platformOpenImage() (string, bool, error) {
 func platformSavePDF(string) (string, bool, error) {
 	return "", false, errors.New("native file dialogs are not supported on this platform")
 }
+
+func platformOpenProject() (string, bool, error) {
+	return "", false, errors.New("native file dialogs are not supported on this platform")
+}
+
+func platformSaveProject(string) (string, bool, error) {
+	return "", false, errors.New("native file dialogs are not supported on this platform")
+}
+
+func platformPrintPDF(string) (bool, error) {
+	return false, errors.New("native printing is not supported on this platform")
+}

@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { useEditorStore } from "../editor/store";
 import type { Field, PageMeta } from "../editor/types";
 import { isNativeView, pickImageFile } from "../platform/bridge";
+import { FontControls } from "./FontControls";
 
 const MAX_PAGE_IMAGE_BYTES = 20 * 1024 * 1024;
 
@@ -22,6 +23,14 @@ function isSupportedImage(mimeType: string): boolean {
 function FieldControls({ field, source }: { field: Field; source: boolean }) {
   const updateField = useEditorStore((state) => state.updateField);
   const renameField = useEditorStore((state) => state.renameField);
+  const fields = useEditorStore((state) => state.fields);
+  const isBarcode = field.type === "barcode";
+  const sourceCandidates = fields.filter(
+    (candidate) => candidate.origin === "editor" && (candidate.type === "text" || candidate.type === "multiline"),
+  );
+  const linkedMissing = Boolean(
+    isBarcode && field.sourceFieldId && !sourceCandidates.some((candidate) => candidate.id === field.sourceFieldId),
+  );
 
   return (
     <>
@@ -39,37 +48,61 @@ function FieldControls({ field, source }: { field: Field; source: boolean }) {
         />
       </label>
 
-      <label className="field">
-        <span>Type</span>
-        <select
-          value={field.type}
-          data-testid="field-type"
-          onChange={(event) =>
-            updateField(field.id, {
-              type: event.target.value === "multiline" ? "multiline" : "text",
-            })
-          }
-        >
-          <option value="text">Single line text</option>
-          <option value="multiline">Multi-line text</option>
-        </select>
-      </label>
+      {isBarcode ? (
+        <>
+          <label className="field">
+            <span>Format</span>
+            <select
+              value={field.barcodeFormat ?? "qr"}
+              data-testid="barcode-format"
+              onChange={(event) =>
+                updateField(field.id, {
+                  barcodeFormat: event.target.value === "code128" ? "code128" : "qr",
+                })
+              }
+            >
+              <option value="qr">2D (QR)</option>
+              <option value="code128">1D (Code 128)</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>Source field</span>
+            <select
+              value={field.sourceFieldId ?? ""}
+              data-testid="barcode-source-field"
+              onChange={(event) =>
+                updateField(field.id, { sourceFieldId: event.target.value || undefined })
+              }
+            >
+              <option value="">No source field</option>
+              {sourceCandidates.map((candidate) => (
+                <option key={candidate.id} value={candidate.id}>
+                  {candidate.name} (page {candidate.page + 1})
+                </option>
+              ))}
+            </select>
+            {linkedMissing ? <span className="field-hint">Linked source field is missing.</span> : null}
+          </label>
+        </>
+      ) : (
+        <label className="field">
+          <span>Type</span>
+          <select
+            value={field.type}
+            data-testid="field-type"
+            onChange={(event) =>
+              updateField(field.id, {
+                type: event.target.value === "multiline" ? "multiline" : "text",
+              })
+            }
+          >
+            <option value="text">Single line text</option>
+            <option value="multiline">Multi-line text</option>
+          </select>
+        </label>
+      )}
 
-      <label className="field">
-        <span>Font size</span>
-        <input
-          type="number"
-          min={source ? 0 : 4}
-          max={72}
-          value={field.fontSize}
-          data-testid="field-font-size"
-          onChange={(event) => {
-            const fontSize = Number(event.target.value);
-            if (Number.isFinite(fontSize)) updateField(field.id, { fontSize });
-          }}
-        />
-        {source && <span className="field-hint">0 = auto</span>}
-      </label>
+      {!isBarcode ? <FontControls field={field} source={source} /> : null}
 
       <fieldset className="field-group">
         <legend>Border</legend>
@@ -117,15 +150,17 @@ function FieldControls({ field, source }: { field: Field; source: boolean }) {
           />
         </label>
 
-        <label className="field">
-          <span>Text</span>
-          <input
-            type="color"
-            value={field.textColor}
-            data-testid="field-text-color"
-            onChange={(event) => updateField(field.id, { textColor: event.target.value })}
-          />
-        </label>
+        {!isBarcode ? (
+          <label className="field">
+            <span>Text</span>
+            <input
+              type="color"
+              value={field.textColor}
+              data-testid="field-text-color"
+              onChange={(event) => updateField(field.id, { textColor: event.target.value })}
+            />
+          </label>
+        ) : null}
       </fieldset>
 
       <label className="checkbox">
@@ -346,6 +381,17 @@ export function PropertyPanel() {
   const pages = useEditorStore((state) => state.pages);
   const selectedId = useEditorStore((state) => state.selectedId);
   const selectedPage = useEditorStore((state) => state.selectedPage);
+  const mode = useEditorStore((state) => state.mode);
+
+  if (mode === "preview") {
+    return (
+      <aside className="inspector" data-testid="inspector">
+        <h2>Preview</h2>
+        <p className="muted">Fill text fields on the page to test values. Linked barcodes (QR or Code 128) update live.</p>
+        <p className="muted small">Use Save PDF to export a flattened copy, or Print.</p>
+      </aside>
+    );
+  }
 
   const field = fields.find((candidate) => candidate.id === selectedId);
   if (field) {
@@ -361,7 +407,7 @@ export function PropertyPanel() {
     <aside className="inspector">
       <h2>Inspector</h2>
       <p className="muted">
-        Select the <strong>Text</strong> tool, then drag on a page to place a field. Press Esc to
+        Select the <strong>Text</strong> or <strong>Barcode</strong> tool, then drag on a page to place a field. Press Esc to
         return to the select tool.
       </p>
       <ul className="hint-list">
@@ -370,6 +416,7 @@ export function PropertyPanel() {
         <li>Drag a handle to resize it.</li>
         <li>Delete removes the selected field.</li>
         <li>Existing source fields can be selected and their properties edited.</li>
+        <li>Use Preview mode to fill values and test barcodes (QR / Code 128).</li>
       </ul>
     </aside>
   );

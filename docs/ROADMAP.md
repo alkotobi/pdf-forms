@@ -13,7 +13,7 @@ Tentative. A milestone is done only when its tests and docs land and
 
 - Open arbitrary PDFs; honor CropBox and 0/90/180/270 rotation.
 - Drag to create text/multiline fields; move/resize; select; delete.
-- Name, required, read-only, font size, default value.
+- Name, required, read-only, font family/size/bold/italic, default value.
 - Export real AcroForm widgets; preserve source fields and page content.
 - Round-trip and Playwright tests.
 
@@ -31,9 +31,13 @@ Tentative. A milestone is done only when its tests and docs land and
   gestures are coalesced into one step.
 - Copy/paste and duplicate of editor fields shipped, with unique names and a
   small offset; source fields are read-only and cannot be copied.
-- Remaining: keyboard nudging, multi-select, resize modifiers/aspect lock,
-  z-order for overlap, page navigation, persisted zoom/scroll, dirty-state
-  guard on close/open.
+- Design/Preview mode shipped: Preview fills text values, renders linked QR
+  barcodes live, and exports/prints a flattened filled PDF.
+- Keyboard nudging shipped: arrow keys move the selected editor field by 1pt
+  (10pt with Shift), clamped to the page, coalesced into one undo step.
+- Dirty-state guard on close/open and on unload shipped, with save/discard/cancel.
+- Remaining: multi-select, resize modifiers/aspect lock, z-order for overlap,
+  page navigation, persisted zoom/scroll.
 
 ## M4 — More widgets
 
@@ -41,17 +45,20 @@ Tentative. A milestone is done only when its tests and docs land and
 - Field appearance parity across Acrobat, Preview, Chrome.
 - Export round-trip tests per type; e2e for at least one new type.
 
-## M5 — Project file
+## M5 — Project file (in progress)
 
-- `.pdfproj.json` sidecar with source fingerprint + fields + app version.
-- Save/open/restore; reject mismatched source with a clear error.
-- Schema versioning (`zod`) and migration strategy; only then invent the schema.
+- `.pdfproj.json` sidecar shipped (v1): source metadata (name/size), fields,
+  page styles (including embedded background image bytes), app marker.
+- Save/open/restore shipped; opening a project prompts for the source PDF when
+  name/size do not match the loaded document.
+- Remaining: stronger source fingerprint (hash), schema versioning (`zod`) and
+  migration strategy, richer mismatch UX, and include preview/default values policy.
 
 ## M6 — Existing fields (in progress)
 
 - Read-only inspection of existing text/multiline widgets shipped in v1.
-- Property editing shipped: name, type, required/read-only, font size, and
-  border/background/text colors, applied in place while preserving value,
+- Property editing shipped: name, type, required/read-only, font
+  family/size/bold/italic, and border/background/text colors, applied in place while preserving value,
   rectangle, and non-editor properties. Separate page annotations are updated
   too.
 - Import through `pdfRectToNormalized`; reuse the same coordinate tests.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { degrees, PDFDocument, PDFName, rgb } from "pdf-lib";
+import { degrees, PDFDocument, PDFName, rgb, StandardFonts } from "pdf-lib";
 import { readSourceFields } from "../src/pdf/sourceFields";
 import { pdfRectToNormalized } from "../src/pdf/coords";
 import type { PageMeta } from "../src/editor/types";
@@ -83,6 +83,9 @@ describe("readSourceFields", () => {
       required: true,
       readOnly: true,
       fontSize: 11,
+      fontFamily: "Helvetica",
+      bold: false,
+      italic: false,
       borderWidth: 1.5,
       borderColor: "#ff0000",
       backgroundColor: "#00ff00",
@@ -214,6 +217,35 @@ describe("readSourceFields", () => {
     expectClose(importedRect.y, expected.y);
     expectClose(importedRect.w, expected.w);
     expectClose(importedRect.h, expected.h);
+  });
+
+  it("reads the font family and style from the default appearance", async () => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([600, 800]);
+    const field = doc.getForm().createTextField("styled_font");
+    const font = await doc.embedFont(StandardFonts.TimesRomanBoldItalic);
+    field.addToPage(page, { x: 20, y: 20, width: 100, height: 24, font });
+    field.acroField.setDefaultAppearance("0 0 0 rg /Times-BoldItalic 10 Tf");
+
+    const pages: PageMeta[] = [
+      {
+        index: 0,
+        width: 600,
+        height: 800,
+        crop: page.getCropBox(),
+        rotation: 0,
+      },
+    ];
+
+    const imported = await readSourceFields(await doc.save(), pages);
+    const importedField = imported.fields[0];
+    if (!importedField) throw new Error("missing imported field");
+    expect(importedField).toMatchObject({
+      fontFamily: "Times",
+      bold: true,
+      italic: true,
+      fontSize: 10,
+    });
   });
 
   it("returns an empty list when there are no existing text fields", async () => {

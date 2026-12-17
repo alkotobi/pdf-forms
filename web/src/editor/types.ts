@@ -1,8 +1,11 @@
 // Core editor types shared by the PDF, store, and UI layers.
 
 export type Rotation = 0 | 90 | 180 | 270;
-export type Tool = "select" | "text";
-export type FieldType = "text" | "multiline" | "checkbox" | "radio" | "dropdown" | "list";
+export type AppMode = "design" | "preview";
+export type Tool = "select" | "text" | "barcode";
+export type FieldType = "text" | "multiline" | "checkbox" | "radio" | "dropdown" | "list" | "barcode";
+export type FontFamily = "Helvetica" | "Times" | "Courier";
+export type BarcodeFormat = "qr" | "code128";
 
 export interface Point {
   x: number;
@@ -63,6 +66,12 @@ export interface Field {
   required: boolean;
   readOnly: boolean;
   fontSize: number;
+  /** Standard PDF font family. */
+  fontFamily: FontFamily;
+  /** Render the field text in the family's bold face. */
+  bold: boolean;
+  /** Render the field text in the family's italic/oblique face. */
+  italic: boolean;
   /** Border width in PDF points; 0 draws no border. */
   borderWidth: number;
   /** Border color as `#rrggbb`; only visible when `borderWidth > 0`. */
@@ -73,6 +82,10 @@ export interface Field {
   textColor: string;
   defaultValue?: string;
   options?: string[];
+  /** For barcode fields: editor field id whose preview value is encoded. */
+  sourceFieldId?: string;
+  /** Barcode encoding format. Defaults to QR for legacy/unspecified fields. */
+  barcodeFormat?: BarcodeFormat;
 }
 
 export interface PageBackgroundImage {

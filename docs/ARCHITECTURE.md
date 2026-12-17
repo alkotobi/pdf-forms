@@ -48,6 +48,9 @@
   whole gesture becomes one undo step.
 - `pdf/blank.ts` — creates a new blank US Letter PDF with pdf-lib.
 - `pdf/colors.ts` — shared `#rrggbb` to RGB conversion for fields and pages.
+- `pdf/fonts.ts` — maps the editor's font family/bold/italic choice to a
+  standard PDF font (`StandardFonts`), and parses the same properties from an
+  existing default appearance. Shared by the importer and exporter.
 - `pdf/coords.ts` — the only normalized ↔ PDF-point transform. Handles CropBox
   offsets and 0/90/180/270 rotation. `pageImagePlacement` covers a full-page
   background image under page rotation.
@@ -66,7 +69,8 @@
   compensates for pdf-lib's border expansion.
 - `platform/bridge.ts` — sends `pdfForms.request` over the nativeView message
   channel when hosted by the desktop shell; falls back to file input and
-  download in a plain browser.
+  download in a plain browser. Supported ops: `openPdf`, `openImage`,
+  `openProject`, `savePdf`, `saveProject`, and `printPdf`.
 - `ui/*` — rendering and pointer interaction only. Overlay geometry is computed
   directly from normalized rects and displayed page size.
 
@@ -83,6 +87,9 @@ interface Field {
   required: boolean;
   readOnly: boolean;
   fontSize: number;
+  fontFamily: "Helvetica" | "Times" | "Courier";
+  bold: boolean;
+  italic: boolean;
   borderWidth: number; // PDF points; 0 = no border (default)
   borderColor: string; // #rrggbb
   backgroundColor: string; // #rrggbb
@@ -127,6 +134,14 @@ drag is one undo step. Copy keeps an editor field in `clipboard`; paste and
 duplicate create a new editor field with a fresh id, a unique name, and a small
 offset. Source fields cannot be copied, moved, or deleted.
 
+Keyboard nudging uses the same mechanism: the arrow keys move the selected
+editor field by 1pt (10pt with Shift), converted to a normalized delta with the
+page's displayed width/height. `App` opens a history gesture on the first nudge
+and closes it 400 ms after the last one, so a burst of arrow presses is one undo
+step. `undo`/`redo` flush an open gesture first, so an immediate undo still sees
+the nudge. `nudgeField` ignores source fields, unknown ids, and deltas that
+would not move the field (for example, already pinned to a page edge).
+
 ## Existing fields
 
 On open, pdf-lib reads existing AcroForm text/multiline widgets into
@@ -136,7 +151,8 @@ by field name and rectangle, because some producers keep the field and page
 widget as separate objects. Rectangles are normalized to positive width/height
 and converted through `pdfRectToNormalized` using the same `PageMeta`. Source
 fields render on the page, can be selected, and expose an editable inspector for
-name, type, required/read-only, font size, border/background/text colors.
+name, type, required/read-only, font family/size/bold/italic, and
+border/background/text colors.
 Position, size, and deletion remain fixed. Edits set `sourceDirty` and
 propagate to all widgets that share the same `sourceFieldIndex`; deleting a
 source field is still rejected. On export, dirty source fields are located by
@@ -157,12 +173,14 @@ scope in v1.
    existing content and source fields remain visible.
 4. For each editor field: validate unique name, resolve page, compare live page
    CropBox/rotation with `PageMeta` (`assertSameGeometry`), convert rect via
-   `normalizedToPdfRect`, create an AcroForm text field, map flags, and apply
-   the field's border/background/text colors. Text fields default to no border.
+   `normalizedToPdfRect`, create an AcroForm text field, map flags, embed the
+   chosen font family/style, and apply the field's border/background/text
+   colors. Text fields default to no border.
    Entries with `origin: "source"` are never recreated.
 5. Dirty source fields are located by `sourceFieldIndex`, then updated in place:
-   rename, type/multiline, required/read-only, border, colors, font size, and
-   default appearance. Their existing rectangle and value are preserved, and
+   rename, type/multiline, required/read-only, font family/size/bold/italic,
+   border, colors, and default appearance. Their existing rectangle and value
+   are preserved, and
    `updateAppearances(font)` regenerates the widget appearance. Matching page
    annotations receive the same metadata when they are separate objects.
 6. Each new field calls `updateAppearances(font)`. Untouched source fields are

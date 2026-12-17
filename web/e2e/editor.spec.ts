@@ -103,6 +103,9 @@ test("edits and exports an existing source field", async ({ page }) => {
   await expect(page.locator('[data-field-name="renamed_existing"]')).toBeVisible();
 
   await page.getByTestId("field-type").selectOption("multiline");
+  await page.getByTestId("field-font-family").selectOption("Times");
+  await page.getByTestId("field-font-bold").check();
+  await page.getByTestId("field-font-italic").check();
   await page.getByTestId("field-font-size").fill("9");
   await page.getByTestId("field-border-width").fill("3");
   await setColorInput(page.getByTestId("field-border-color"), "#ff0000");
@@ -133,6 +136,7 @@ test("edits and exports an existing source field", async ({ page }) => {
   expect(widget?.getAppearanceCharacteristics()?.getBackgroundColor()).toEqual([0, 1, 0]);
   expect(text.acroField.getDefaultAppearance()).toContain("0 0 1 rg");
   expect(text.acroField.getDefaultAppearance()).toContain("9 Tf");
+  expect(text.acroField.getDefaultAppearance()).toContain("/Times-BoldItalic");
 
   const annotations = exported.getPage(0).node.Annots();
   const annotation = annotations?.lookup(0);
@@ -225,6 +229,25 @@ test("place a text field and export a fillable PDF", async ({ page }) => {
   await expect(page.getByTestId("inspector")).toBeVisible();
   await expect(page.locator("[data-field-name]")).toHaveCount(1);
   await expect(page.getByTestId("field-border-width")).toHaveValue("0");
+
+  // Arrow keys nudge the selected field by 1pt (10pt with Shift) and coalesce
+  // into one undo step; the overlay is the page's displayed size in points.
+  const placed = page.locator('[data-field-name="text_1"]');
+  const scale = box.width / 600;
+  const beforeNudge = await placed.boundingBox();
+  if (!beforeNudge) throw new Error("field has no bounding box");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Shift+ArrowDown");
+  const nudged = await placed.boundingBox();
+  if (!nudged) throw new Error("nudged field has no bounding box");
+  expect((nudged.x - beforeNudge.x) / scale).toBeCloseTo(1, 0);
+  expect((nudged.y - beforeNudge.y) / scale).toBeCloseTo(10, 0);
+
+  await page.getByTestId("undo").click();
+  const restored = await placed.boundingBox();
+  if (!restored) throw new Error("restored field has no bounding box");
+  expect((restored.x - beforeNudge.x) / scale).toBeCloseTo(0, 0);
+  expect((restored.y - beforeNudge.y) / scale).toBeCloseTo(0, 0);
 
   await page.getByTestId("field-border-width").fill("2");
   await setColorInput(page.getByTestId("field-border-color"), "#ff0000");
@@ -343,4 +366,95 @@ test("undo, redo, copy, and paste text fields", async ({ page }) => {
   await expect(page.locator('[data-field-name="text_1"]')).toHaveCount(1);
   await page.getByTestId("redo").click();
   await expect(page.locator('[data-field-name="text_1_2"]')).toHaveCount(1);
+});
+
+test("preview mode fills values and renders linked QR barcode", async ({ page }) => {
+  const pdf = await makeSamplePdf();
+
+  await page.goto("/");
+  await expect(page.getByTestId("app")).toBeVisible();
+
+  const chooserPromise = page.waitForEvent("filechooser");
+  await page.getByTestId("open-pdf").click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({ name: "sample.pdf", mimeType: "application/pdf", buffer: pdf });
+  await expect(page.getByTestId("page-1")).toBeVisible();
+
+  const overlay = page.getByTestId("page-overlay-1");
+  const box = await overlay.boundingBox();
+  if (!box) throw new Error("overlay has no bounding box");
+
+  await page.getByTestId("tool-text").click();
+  await page.mouse.move(box.x + 40, box.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 240, box.y + 120, { steps: 8 });
+  await page.mouse.up();
+  await page.getByTestId("field-name").fill("invoice_no");
+  await page.getByTestId("field-name").press("Enter");
+
+  await page.getByTestId("tool-barcode").click();
+  await page.mouse.move(box.x + 300, box.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 420, box.y + 200, { steps: 8 });
+  await page.mouse.up();
+  await page.getByTestId("barcode-format").selectOption("code128");
+  await page.getByTestId("barcode-source-field").selectOption({ label: "invoice_no (page 1)" });
+
+  await page.getByTestId("mode-preview").click();
+  await expect(page.getByTestId("mode-preview")).toHaveClass(/is-active/);
+
+  const textInput = page.locator('[data-testid^="preview-field-"]');
+  await textInput.fill("INV-42");
+  const barcode = page.locator('[data-testid^="preview-barcode-"]');
+  await expect(barcode).toHaveAttribute("data-barcode-value", "INV-42");
+  await expect(barcode).toHaveAttribute("data-barcode-format", "code128");
+  await expect(barcode.locator("svg")).toBeVisible();
+
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByTestId("save-filled-pdf").click();
+  const download = await downloadPromise;
+  const path = await download.path();
+  if (!path) throw new Error("download has no path");
+  const bytes = await readFile(path);
+  const exported = await PDFDocument.load(bytes);
+  expect(exported.getForm().getFields()).toHaveLength(0);
+});
+
+test("prompts before discarding unsaved changes when creating a new PDF", async ({ page }) => {
+  const pdf = await makeSamplePdf();
+
+  await page.goto("/");
+  await expect(page.getByTestId("app")).toBeVisible();
+
+  const chooserPromise = page.waitForEvent("filechooser");
+  await page.getByTestId("open-pdf").click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({ name: "sample.pdf", mimeType: "application/pdf", buffer: pdf });
+  await expect(page.getByTestId("page-1")).toBeVisible();
+
+  const overlay = page.getByTestId("page-overlay-1");
+  const box = await overlay.boundingBox();
+  if (!box) throw new Error("overlay has no bounding box");
+
+  await page.getByTestId("tool-text").click();
+  await page.mouse.move(box.x + 40, box.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 200, box.y + 120, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator("[data-field-name]")).toHaveCount(1);
+
+  await page.getByTestId("new-pdf").click();
+  const prompt = page.getByTestId("dirty-prompt");
+  await expect(prompt).toBeVisible();
+
+  await page.getByTestId("dirty-cancel").click();
+  await expect(prompt).toBeHidden();
+  await expect(page.locator("[data-field-name]")).toHaveCount(1);
+
+  await page.getByTestId("new-pdf").click();
+  await expect(page.getByTestId("dirty-prompt")).toBeVisible();
+  await page.getByTestId("dirty-discard").click();
+  await expect(page.getByTestId("dirty-prompt")).toBeHidden();
+  await expect(page.getByTestId("page-1")).toBeVisible();
+  await expect(page.locator("[data-field-name]")).toHaveCount(0);
 });

@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ChangeEvent,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -12,6 +13,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { useEditorStore } from "../editor/store";
 import { clamp01, clampRect, normalizeRect } from "../editor/geometry";
 import type { PageMeta, Point, Rect } from "../editor/types";
+import { barcodeSvg } from "../pdf/barcode";
 import { FieldBox } from "./FieldBox";
 
 interface PageViewProps {
@@ -20,14 +22,26 @@ interface PageViewProps {
   zoom: number;
 }
 
+function barcodeValueFor(
+  sourceFieldId: string | undefined,
+  previewValues: Record<string, string>,
+): string {
+  if (!sourceFieldId) return "";
+  return previewValues[sourceFieldId] ?? "";
+}
+
 export function PageView({ doc, meta, zoom }: PageViewProps) {
   const tool = useEditorStore((state) => state.tool);
+  const mode = useEditorStore((state) => state.mode);
   const fields = useEditorStore((state) => state.fields);
   const selectedId = useEditorStore((state) => state.selectedId);
   const selectedPage = useEditorStore((state) => state.selectedPage);
   const pageStyle = useEditorStore((state) => state.pageStyles[meta.index]);
+  const previewValues = useEditorStore((state) => state.previewValues);
+  const setPreviewValue = useEditorStore((state) => state.setPreviewValue);
   const selectPage = useEditorStore((state) => state.selectPage);
   const addTextField = useEditorStore((state) => state.addTextField);
+  const addBarcodeField = useEditorStore((state) => state.addBarcodeField);
   const backgroundImage = pageStyle?.backgroundImage;
   const backgroundUrl = useMemo(() => {
     if (!backgroundImage) return null;
@@ -107,13 +121,14 @@ export function PageView({ doc, meta, zoom }: PageViewProps) {
   }
 
   function onOverlayPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (mode === "preview") return;
     if (event.target !== overlayRef.current) return;
 
     if (tool === "select") {
       selectPage(meta.index);
       return;
     }
-    if (tool !== "text") return;
+    if (tool !== "text" && tool !== "barcode") return;
 
     const point = toNormalized(event);
     overlayRef.current?.setPointerCapture(event.pointerId);
@@ -132,8 +147,8 @@ export function PageView({ doc, meta, zoom }: PageViewProps) {
     const end = toNormalized(event);
     let rect = normalizeRect(createRef.current, end);
     if (rect.w < 0.02 || rect.h < 0.008) {
-      const width = 0.3;
-      const height = 0.035;
+      const width = tool === "barcode" ? 0.18 : 0.3;
+      const height = tool === "barcode" ? 0.18 : 0.035;
       rect = clampRect({
         x: Math.min(Math.max(createRef.current.x - width / 2, 0), 1 - width),
         y: Math.min(Math.max(createRef.current.y - height / 2, 0), 1 - height),
@@ -142,7 +157,8 @@ export function PageView({ doc, meta, zoom }: PageViewProps) {
       });
     }
 
-    addTextField(meta.index, rect);
+    if (tool === "barcode") addBarcodeField(meta.index, rect);
+    else addTextField(meta.index, rect);
     createRef.current = null;
     setDraft(null);
   }
@@ -166,16 +182,62 @@ export function PageView({ doc, meta, zoom }: PageViewProps) {
         <canvas ref={canvasRef} className="page-canvas" />
         <div
           ref={overlayRef}
-          className={`page-overlay tool-${tool}`}
+          className={`page-overlay tool-${tool} mode-${mode}`}
           data-testid={`page-overlay-${meta.index + 1}`}
           onPointerDown={onOverlayPointerDown}
           onPointerMove={onOverlayPointerMove}
           onPointerUp={onOverlayPointerUp}
           onPointerCancel={onOverlayPointerUp}
         >
-          {pageFields.map((field) => (
-            <FieldBox key={field.id} field={field} selected={field.id === selectedId} />
-          ))}
+          {mode === "preview"
+            ? pageFields.map((field) => {
+                const style: CSSProperties = {
+                  left: `${field.rect.x * 100}%`,
+                  top: `${field.rect.y * 100}%`,
+                  width: `${field.rect.w * 100}%`,
+                  height: `${field.rect.h * 100}%`,
+                };
+                if (field.type === "barcode") {
+                  const value = barcodeValueFor(field.sourceFieldId, previewValues);
+                  const format = field.barcodeFormat ?? "qr";
+                  const svg = barcodeSvg(value, format, format === "code128" ? 2 : 4);
+                  return (
+                    <div
+                      key={field.id}
+                      className="preview-barcode"
+                      style={style}
+                      data-testid={`preview-barcode-${field.id}`}
+                      data-barcode-value={value}
+                      data-barcode-format={format}
+                    >
+                      {svg ? (
+                        <div className="preview-barcode-svg" dangerouslySetInnerHTML={{ __html: svg }} />
+                      ) : (
+                        <div className="preview-barcode-empty">{format === "code128" ? "Empty barcode" : "Empty QR"}</div>
+                      )}
+                    </div>
+                  );
+                }
+                const common = {
+                  className: "preview-input",
+                  style,
+                  value: previewValues[field.id] ?? "",
+                  readOnly: field.readOnly,
+                  required: field.required,
+                  "data-testid": `preview-field-${field.id}`,
+                  "aria-label": field.name,
+                  onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+                    setPreviewValue(field.id, e.target.value),
+                };
+                return field.type === "multiline" ? (
+                  <textarea key={field.id} {...common} />
+                ) : (
+                  <input key={field.id} {...common} type="text" />
+                );
+              })
+            : pageFields.map((field) => (
+                <FieldBox key={field.id} field={field} selected={field.id === selectedId} />
+              ))}
           {draft ? (
             <div
               className="field-draft"

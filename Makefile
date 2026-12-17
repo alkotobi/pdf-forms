@@ -1,9 +1,12 @@
 SHELL := /bin/bash
 NV_DIR ?= ../nativeView
 NV_LIB_DIR ?= $(NV_DIR)/build-go-shared
-NV_LDFLAGS ?= -L$(abspath $(NV_LIB_DIR)) -Wl,-rpath,$(abspath $(NV_LIB_DIR))
+MACOSX_MIN ?= 13.0
+NV_LDFLAGS ?= -L$(abspath $(NV_LIB_DIR)) -Wl,-rpath,$(abspath $(NV_LIB_DIR)) -mmacosx-version-min=$(MACOSX_MIN)
+APP_NAME ?= PDF Forms
+APP_BUNDLE ?= dist/$(APP_NAME).app
 
-.PHONY: deps web go-build build run test web-test web-check go-check e2e check size fmt clean
+.PHONY: deps web go-build build app run run-app test web-test web-check go-check e2e check size fmt clean
 
 deps:
 	cd web && npm ci
@@ -15,12 +18,18 @@ web:
 
 go-build:
 	mkdir -p bin
-	CGO_ENABLED=1 CGO_LDFLAGS="$(NV_LDFLAGS)" go build -trimpath -o bin/pdf-forms ./cmd/pdf-forms
+	MACOSX_DEPLOYMENT_TARGET=$(MACOSX_MIN) CGO_ENABLED=1 CGO_LDFLAGS="$(NV_LDFLAGS)" go build -trimpath -o bin/pdf-forms ./cmd/pdf-forms
 
-build: web go-build
+build: app
+
+app: web go-build
+	APP_BUNDLE="$(APP_BUNDLE)" NV_LIB_DIR="$(abspath $(NV_LIB_DIR))" ./scripts/make-app-bundle.sh
 
 run: build
 	./bin/pdf-forms
+
+run-app: build
+	open "$(APP_BUNDLE)"
 
 test: web-test go-check
 
@@ -33,8 +42,8 @@ web-check:
 	cd web && npm test
 
 go-check:
-	CGO_ENABLED=1 CGO_LDFLAGS="$(NV_LDFLAGS)" go vet ./cmd/... ./internal/...
-	CGO_ENABLED=1 CGO_LDFLAGS="$(NV_LDFLAGS)" go test ./cmd/... ./internal/...
+	MACOSX_DEPLOYMENT_TARGET=$(MACOSX_MIN) CGO_ENABLED=1 CGO_LDFLAGS="$(NV_LDFLAGS)" go vet ./cmd/... ./internal/...
+	MACOSX_DEPLOYMENT_TARGET=$(MACOSX_MIN) CGO_ENABLED=1 CGO_LDFLAGS="$(NV_LDFLAGS)" go test ./cmd/... ./internal/...
 
 e2e:
 	cd web && npm run e2e
@@ -49,6 +58,6 @@ fmt:
 	gofmt -w $$(find . -name '*.go' -not -path './web/node_modules/*' -not -path './web/dist/*')
 
 clean:
-	rm -rf bin web/dist web/test-results web/playwright-report internal/webassets/dist
+	rm -rf bin dist web/dist web/test-results web/playwright-report internal/webassets/dist
 	mkdir -p internal/webassets/dist
 	touch internal/webassets/dist/.gitkeep

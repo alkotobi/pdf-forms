@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  PDFArray,
   PDFDict,
   PDFDocument,
   PDFHexString,
   PDFName,
+  PDFRawStream,
   PDFString,
   PDFWidgetAnnotation,
+  decodePDFRawStream,
 } from "pdf-lib";
-import { exportPdf, hexToRgb, outputPdfName } from "../src/pdf/export";
+import { exportFilledPdf, exportPdf, hexToRgb, outputPdfName } from "../src/pdf/export";
 import { readSourceFields } from "../src/pdf/sourceFields";
 import { normalizedToPdfRect } from "../src/pdf/coords";
 import type { Field, PageMeta } from "../src/editor/types";
@@ -22,6 +25,9 @@ function textField(
     required: false,
     readOnly: false,
     fontSize: 12,
+    fontFamily: "Helvetica",
+    bold: false,
+    italic: false,
     borderWidth: 0,
     borderColor: "#808080",
     backgroundColor: "#ffffff",
@@ -142,6 +148,36 @@ describe("exportPdf", () => {
     expect(rect.y).toBeCloseTo(expected.y, 4);
     expect(rect.width).toBeCloseTo(expected.w, 4);
     expect(rect.height).toBeCloseTo(expected.h, 4);
+  });
+
+  it("writes the selected font family and style", async () => {
+    const fixture = await makeFixture([{}]);
+    const fields = [
+      textField({
+        id: "bold_times",
+        name: "bold_times",
+        page: 0,
+        rect: { x: 0.1, y: 0.1, w: 0.3, h: 0.05 },
+        fontFamily: "Times",
+        bold: true,
+        italic: true,
+      }),
+      textField({
+        id: "courier",
+        name: "courier",
+        page: 0,
+        rect: { x: 0.5, y: 0.1, w: 0.3, h: 0.05 },
+        fontFamily: "Courier",
+      }),
+    ];
+
+    const bytes = await exportPdf(fixture.bytes, fixture.pages, fields);
+    const form = (await PDFDocument.load(bytes)).getForm();
+
+    expect(form.getTextField("bold_times").acroField.getDefaultAppearance()).toContain(
+      "/Times-BoldItalic",
+    );
+    expect(form.getTextField("courier").acroField.getDefaultAppearance()).toContain("/Courier");
   });
 
   it("converts hex colors and falls back on malformed values", () => {
@@ -288,6 +324,9 @@ describe("exportPdf", () => {
       required: true,
       readOnly: true,
       fontSize: 9,
+      fontFamily: "Times",
+      bold: true,
+      italic: true,
       borderWidth: 3,
       borderColor: "#ff0000",
       backgroundColor: "#00ff00",
@@ -312,6 +351,7 @@ describe("exportPdf", () => {
     expect(widget.getAppearanceCharacteristics()?.getBackgroundColor()).toEqual([0, 1, 0]);
     expect(widget.getDefaultAppearance()).toContain("0 0 1 rg");
     expect(widget.getDefaultAppearance()).toContain("9 Tf");
+    expect(widget.getDefaultAppearance()).toContain("/Times-BoldItalic");
 
     const rect = widget.getRectangle();
     expect(rect.x).toBeCloseTo(originalRect.x, 4);
@@ -371,7 +411,12 @@ describe("exportPdf", () => {
 
     const bytes = await exportPdf(sourceBytes, pages, [edited]);
     const doc = await PDFDocument.load(bytes);
-    expect(doc.getForm().getFields().map((field) => field.getName())).toEqual(["split_new"]);
+    expect(
+      doc
+        .getForm()
+        .getFields()
+        .map((field) => field.getName()),
+    ).toEqual(["split_new"]);
 
     const exportedAnnotations = doc.getPage(0).node.Annots();
     const annotation = exportedAnnotations?.lookup(0);
@@ -387,7 +432,9 @@ describe("exportPdf", () => {
     expect(annotationWidget.getDefaultAppearance()).toContain("0 0 1 rg");
     expect(annotationWidget.getDefaultAppearance()).toContain("9 Tf");
     expect(annotationWidget.getAppearanceCharacteristics()?.getBorderColor()).toEqual([1, 0, 0]);
-    expect(annotationWidget.getAppearanceCharacteristics()?.getBackgroundColor()).toEqual([0, 1, 0]);
+    expect(annotationWidget.getAppearanceCharacteristics()?.getBackgroundColor()).toEqual([
+      0, 1, 0,
+    ]);
     expect(annotationWidget.getBorderStyle()?.getWidth()).toBe(3);
   });
 
@@ -395,5 +442,120 @@ describe("exportPdf", () => {
     expect(outputPdfName("invoice.pdf")).toBe("invoice-form.pdf");
     expect(outputPdfName("INVOICE.PDF")).toBe("INVOICE-form.pdf");
     expect(outputPdfName("report")).toBe("report-form.pdf");
+  });
+});
+
+describe("exportFilledPdf / barcode", () => {
+  it("exports filled text and flattens form", async () => {
+    const fixture = await makeFixture([{}]);
+    const field = textField({
+      id: "a",
+      name: "name",
+      page: 0,
+      rect: { x: 0.1, y: 0.1, w: 0.3, h: 0.05 },
+      defaultValue: "orig",
+    });
+    const bytes = await exportFilledPdf(fixture.bytes, fixture.pages, [field], {}, { a: "filled" });
+    const doc = await PDFDocument.load(bytes);
+    expect(doc.getForm().getFields()).toHaveLength(0);
+    // flattened appearance exists as page content; field widgets removed
+  });
+
+  it("draws barcode QR for linked source value", async () => {
+    const fixture = await makeFixture([{}]);
+    const src = textField({
+      id: "src",
+      name: "src",
+      page: 0,
+      rect: { x: 0.1, y: 0.2, w: 0.3, h: 0.05 },
+    });
+    const barcode: Field = {
+      id: "qr1",
+      name: "Barcode1",
+      type: "barcode",
+      origin: "editor",
+      page: 0,
+      rect: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+      required: false,
+      readOnly: false,
+      fontSize: 12,
+      fontFamily: "Helvetica",
+      bold: false,
+      italic: false,
+      borderWidth: 0,
+      borderColor: "#808080",
+      backgroundColor: "#ffffff",
+      textColor: "#000000",
+      sourceFieldId: "src",
+    };
+
+    const bytes = await exportFilledPdf(fixture.bytes, fixture.pages, [src, barcode], {}, { src: "HELLO-123" });
+    const doc = await PDFDocument.load(bytes);
+    const contents = doc.getPage(0).node.Contents();
+    expect(contents).toBeTruthy();
+
+    const streams: string[] = [];
+    if (contents instanceof PDFArray) {
+      for (let i = 0; i < contents.size(); i += 1) {
+        const obj = contents.lookup(i);
+        if (obj instanceof PDFRawStream) {
+          streams.push(new TextDecoder().decode(decodePDFRawStream(obj).decode()));
+        }
+      }
+    } else if (contents instanceof PDFRawStream) {
+      streams.push(new TextDecoder().decode(decodePDFRawStream(contents).decode()));
+    }
+    const ops = streams.join("\n");
+    // QR is drawn as filled rectangle paths.
+    expect(ops).toContain("0 0 0 rg");
+    expect(ops).toMatch(/\n\s*f\s*\n/);
+  });
+
+  it("draws Code 128 barcode for linked source value", async () => {
+    const fixture = await makeFixture([{}]);
+    const src = textField({
+      id: "src",
+      name: "src",
+      page: 0,
+      rect: { x: 0.1, y: 0.2, w: 0.3, h: 0.05 },
+    });
+    const barcode: Field = {
+      id: "bc1",
+      name: "Barcode1",
+      type: "barcode",
+      origin: "editor",
+      page: 0,
+      rect: { x: 0.1, y: 0.1, w: 0.4, h: 0.12 },
+      required: false,
+      readOnly: false,
+      fontSize: 12,
+      fontFamily: "Helvetica",
+      bold: false,
+      italic: false,
+      borderWidth: 0,
+      borderColor: "#808080",
+      backgroundColor: "#ffffff",
+      textColor: "#000000",
+      sourceFieldId: "src",
+      barcodeFormat: "code128",
+    };
+
+    const bytes = await exportFilledPdf(fixture.bytes, fixture.pages, [src, barcode], {}, { src: "ABC-123" });
+    const doc = await PDFDocument.load(bytes);
+    const contents = doc.getPage(0).node.Contents();
+    const streams: string[] = [];
+    if (contents instanceof PDFArray) {
+      for (let i = 0; i < contents.size(); i += 1) {
+        const obj = contents.lookup(i);
+        if (obj instanceof PDFRawStream) {
+          streams.push(new TextDecoder().decode(decodePDFRawStream(obj).decode()));
+        }
+      }
+    } else if (contents instanceof PDFRawStream) {
+      streams.push(new TextDecoder().decode(decodePDFRawStream(contents).decode()));
+    }
+    const ops = streams.join("\n");
+    expect(ops).toContain("0 0 0 rg");
+    expect(ops).toMatch(/\n\s*f\s*\n/);
   });
 });

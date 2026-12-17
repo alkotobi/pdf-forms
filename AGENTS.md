@@ -16,9 +16,11 @@ must pass before a change is considered done.
 Supported:
 - Arbitrary PDFs, any page size, CropBox, and page rotation 0/90/180/270.
 - Create a new blank US Letter PDF, or open an existing PDF.
-- Add **text** and **multiline** fields, name/required/read-only/font-size.
+- Add **text** and **multiline** fields, name/required/read-only, and font
+  family/size/bold/italic.
 - Inspect and edit existing text/multiline field properties in place (name,
-  type, required/read-only, font size, border/background/text colors).
+  type, required/read-only, font family/size/bold/italic, and
+  border/background/text colors).
 - Inspect a page and set its background color and/or PNG/JPEG background image.
 - Export AcroForm widgets that open and fill in Acrobat, Preview, Chrome.
 - Preserve source PDF content and existing fields; untouched widgets are never
@@ -45,8 +47,10 @@ license model (no GPL/AGPL) without human approval.
 ```bash
 make deps       # npm ci
 make web        # typecheck + Vite build, copy dist into the Go embed dir
-make build      # web + Go binary (bin/pdf-forms)
-make run        # build + launch the desktop app
+make build      # web + Go binary (bin/pdf-forms) + dist/PDF Forms.app
+make app        # same as make build
+make run        # build + launch the dev binary
+make run-app    # build + open dist/PDF Forms.app
 make test       # vitest + Go tests
 make web-check  # typecheck + eslint + vitest
 make e2e        # Playwright (starts Vite on 5181)
@@ -69,13 +73,16 @@ cmd/pdf-forms/          Go entry point (native window + local asset server)
 internal/webassets/     embedded UI server, security headers, tests
 web/src/editor/         types, store (zustand), geometry, naming
 web/src/pdf/            coords, pdf.js loader, pdf-lib exporter, blank PDFs,
-                        page backgrounds, shared colors
+                        page backgrounds, fonts, shared colors
 web/src/platform/       nativeView bridge with browser fallback
 web/src/ui/             React components
 web/test/               vitest unit + PDF round-trip tests
 web/e2e/                Playwright end-to-end test
 web/dist/               build output (gitignored)
 internal/webassets/dist embedded copy of web/dist (gitignored except .gitkeep)
+dist/                   macOS app bundle output (gitignored)
+packaging/              macOS app Info.plist template
+scripts/                size check and app-bundle helper
 docs/                   architecture, coordinates, testing, roadmap
 ```
 
@@ -149,7 +156,8 @@ rect. Keep that compensation covered by `web/test/export.test.ts`.
   update both the AcroForm field and matching page annotations when producers
   keep them as separate objects. New field names must be unique
   (`editor/naming.ts`).
-- Set the standard Helvetica font unless the field model grows font support.
+- Map each field's family/bold/italic to a standard PDF font through
+  `pdf/fonts.ts`; keep the default appearance and the embedded font in sync.
 - Required/read-only/multiline flags must map to AcroForm flags.
 - Apply page backgrounds before fields so they render behind existing page
   content; rotate image placement through `pageImagePlacement`, never ad hoc.

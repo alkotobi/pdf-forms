@@ -4,7 +4,12 @@ import { create } from "zustand";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { loadPdfDocument } from "../pdf/document";
 import { readSourceFields } from "../pdf/sourceFields";
-import { copyEditorField, defaultTextField, sourcePropertyPatch } from "./fields";
+import {
+  copyEditorField,
+  defaultBarcodeField,
+  defaultTextField,
+  sourcePropertyPatch,
+} from "./fields";
 import {
   captureSnapshot,
   recordSnapshot,
@@ -14,8 +19,10 @@ import {
   type EditorHistory,
   type EditorSnapshot,
 } from "./history";
+import { moveRect } from "./geometry";
 import { uniqueFieldName } from "./naming";
 import type {
+  AppMode,
   Field,
   PageBackgroundImage,
   PageMeta,
@@ -43,11 +50,17 @@ interface EditorState {
   zoom: number;
   loading: boolean;
   error: string | null;
+  mode: AppMode;
+  dirty: boolean;
+  previewValues: Record<string, string>;
 
   openPdf(source: PdfSource): Promise<void>;
+  openProjectDocument(source: PdfSource, fields: Field[], pageStyles: Record<number, PageStyle>): Promise<void>;
   closePdf(): void;
   addTextField(page: number, rect: Rect): void;
+  addBarcodeField(page: number, rect: Rect): void;
   updateField(id: string, patch: Partial<Field>): void;
+  nudgeField(id: string, dx: number, dy: number): void;
   renameField(id: string, name: string): void;
   removeField(id: string): void;
   copyField(id?: string): void;
@@ -63,7 +76,21 @@ interface EditorState {
   undo(): void;
   redo(): void;
   setTool(tool: Tool): void;
+  setMode(mode: AppMode): void;
   setZoom(zoom: number): void;
+  setPreviewValue(fieldId: string, value: string): void;
+  markSaved(): void;
+  applyProjectState(fields: Field[], pageStyles: Record<number, PageStyle>): void;
+}
+
+function initialPreviewValues(fields: Field[]): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const field of fields) {
+    if (field.type === "text" || field.type === "multiline") {
+      values[field.id] = field.defaultValue ?? "";
+    }
+  }
+  return values;
 }
 
 export const useEditorStore = create<EditorState>((set, get) => {
@@ -77,7 +104,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
     set((state) => {
       if (state.gestureSnapshot) return {};
       const history = recordSnapshot({ past: state.past, future: state.future }, before);
-      return { past: history.past, future: history.future };
+      return { past: history.past, future: history.future, dirty: true };
     });
   }
 
@@ -90,6 +117,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       past: result.history.past,
       future: result.history.future,
       gestureSnapshot: null,
+      dirty: true,
     });
   }
 
@@ -110,6 +138,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
     zoom: 1,
     loading: false,
     error: null,
+    mode: "design",
+    dirty: false,
+    previewValues: {},
 
     async openPdf(source) {
       set({ loading: true, error: null });
@@ -131,6 +162,40 @@ export const useEditorStore = create<EditorState>((set, get) => {
           gestureSnapshot: null,
           tool: "select",
           loading: false,
+          mode: "design",
+          dirty: false,
+          previewValues: initialPreviewValues(imported.fields),
+        });
+      } catch (error) {
+        set({
+          loading: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+
+    async openProjectDocument(source, fields, pageStyles) {
+      set({ loading: true, error: null });
+      try {
+        const { doc, pages } = await loadPdfDocument(source.bytes);
+        set({
+          source,
+          doc,
+          pages,
+          fields,
+          sourceFieldNames: fields.filter((field) => field.origin === "source").map((field) => field.sourceName ?? field.name),
+          selectedId: null,
+          selectedPage: pages.length > 0 ? 0 : null,
+          pageStyles,
+          clipboard: null,
+          past: [],
+          future: [],
+          gestureSnapshot: null,
+          tool: "select",
+          loading: false,
+          mode: "design",
+          dirty: false,
+          previewValues: initialPreviewValues(fields),
         });
       } catch (error) {
         set({
@@ -156,11 +221,26 @@ export const useEditorStore = create<EditorState>((set, get) => {
         future: [],
         gestureSnapshot: null,
         error: null,
+        mode: "design",
+        dirty: false,
+        previewValues: {},
       });
     },
 
     addTextField(page, rect) {
       const field = defaultTextField(page, rect, get().fields, get().sourceFieldNames);
+      const before = snapshot();
+      set((state) => ({
+        fields: [...state.fields, field],
+        selectedId: field.id,
+        tool: "select",
+        previewValues: { ...state.previewValues, [field.id]: field.defaultValue ?? "" },
+      }));
+      record(before);
+    },
+
+    addBarcodeField(page, rect) {
+      const field = defaultBarcodeField(page, rect, get().fields, get().sourceFieldNames);
       const before = snapshot();
       set((state) => ({
         fields: [...state.fields, field],
@@ -195,8 +275,27 @@ export const useEditorStore = create<EditorState>((set, get) => {
         return;
       }
 
+      const nextPatch = { ...patch };
+      if (target.type === "barcode") {
+        delete nextPatch.defaultValue;
+      }
       set((state) => ({
-        fields: state.fields.map((field) => (field.id === id ? { ...field, ...patch } : field)),
+        fields: state.fields.map((field) => (field.id === id ? { ...field, ...nextPatch } : field)),
+      }));
+      record(before);
+    },
+
+    nudgeField(id, dx, dy) {
+      const target = get().fields.find((field) => field.id === id);
+      // Source widgets cannot be moved in v1; only their properties are editable.
+      if (!target || target.origin !== "editor") return;
+      if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+      if (dx === 0 && dy === 0) return;
+      const rect = moveRect(target.rect, dx, dy);
+      if (rect.x === target.rect.x && rect.y === target.rect.y) return;
+      const before = snapshot();
+      set((state) => ({
+        fields: state.fields.map((field) => (field.id === id ? { ...field, rect } : field)),
       }));
       record(before);
     },
@@ -246,10 +345,22 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const target = get().fields.find((field) => field.id === id);
       if (!target || target.origin === "source") return;
       const before = snapshot();
-      set((state) => ({
-        fields: state.fields.filter((field) => field.id !== id),
-        selectedId: state.selectedId === id ? null : state.selectedId,
-      }));
+      set((state) => {
+        const fields = state.fields
+          .filter((field) => field.id !== id)
+          .map((field) =>
+            field.type === "barcode" && field.sourceFieldId === id
+              ? { ...field, sourceFieldId: undefined }
+              : field,
+          );
+        const previewValues = { ...state.previewValues };
+        delete previewValues[id];
+        return {
+          fields,
+          selectedId: state.selectedId === id ? null : state.selectedId,
+          previewValues,
+        };
+      });
       record(before);
     },
 
@@ -271,6 +382,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
         fields: [...state.fields, field],
         selectedId: field.id,
         selectedPage: page,
+        previewValues:
+          field.type === "text" || field.type === "multiline"
+            ? { ...state.previewValues, [field.id]: field.defaultValue ?? "" }
+            : state.previewValues,
       }));
       record(before);
     },
@@ -286,6 +401,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
         fields: [...state.fields, copy],
         selectedId: copy.id,
         selectedPage: copy.page,
+        previewValues:
+          copy.type === "text" || copy.type === "multiline"
+            ? { ...state.previewValues, [copy.id]: copy.defaultValue ?? "" }
+            : state.previewValues,
       }));
       record(before);
     },
@@ -370,16 +489,19 @@ export const useEditorStore = create<EditorState>((set, get) => {
           gestureSnapshot: null,
           past: history.past,
           future: history.future,
+          dirty: true,
         };
       });
     },
 
     undo() {
+      if (get().gestureSnapshot) get().endHistoryGesture();
       const result = undoSnapshot({ past: get().past, future: get().future }, snapshot());
       if (result) restore(result);
     },
 
     redo() {
+      if (get().gestureSnapshot) get().endHistoryGesture();
       const result = redoSnapshot({ past: get().past, future: get().future }, snapshot());
       if (result) restore(result);
     },
@@ -388,8 +510,43 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set({ tool });
     },
 
+    setMode(mode) {
+      set((state) => {
+        if (state.mode === mode) return {};
+        return {
+          mode,
+          tool: mode === "preview" ? "select" : state.tool,
+          selectedId: mode === "preview" ? null : state.selectedId,
+        };
+      });
+    },
+
     setZoom(zoom) {
       set({ zoom: Math.min(4, Math.max(0.25, zoom)) });
+    },
+
+    setPreviewValue(fieldId, value) {
+      set((state) => ({ previewValues: { ...state.previewValues, [fieldId]: value } }));
+    },
+
+    markSaved() {
+      set({ dirty: false });
+    },
+
+    applyProjectState(fields, pageStyles) {
+      set((state) => ({
+        fields,
+        pageStyles,
+        selectedId: null,
+        selectedPage: state.selectedPage ?? (state.pages.length > 0 ? 0 : null),
+        past: [],
+        future: [],
+        gestureSnapshot: null,
+        mode: "design",
+        dirty: false,
+        tool: "select",
+        previewValues: initialPreviewValues(fields),
+      }));
     },
   };
 });

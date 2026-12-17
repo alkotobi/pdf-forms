@@ -60,6 +60,20 @@ func stubDialog(
 	})
 }
 
+func stubProjectDialogs(
+	t *testing.T,
+	open func() (string, bool, error),
+	save func(string) (string, bool, error),
+	print func(string) (bool, error),
+) {
+	t.Helper()
+	prevOpen, prevSave, prevPrint := openProjectDialog, saveProjectDialog, printPDFFile
+	openProjectDialog, saveProjectDialog, printPDFFile = open, save, print
+	t.Cleanup(func() {
+		openProjectDialog, saveProjectDialog, printPDFFile = prevOpen, prevSave, prevPrint
+	})
+}
+
 func TestOpenNativePDFSendsPickedFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sample.pdf")
@@ -222,6 +236,137 @@ func TestSaveNativePDFWritesFile(t *testing.T) {
 	}
 	if string(got) != string(want) {
 		t.Fatalf("file = %q, want %q", got, want)
+	}
+}
+
+func TestSaveNativeProjectWritesFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "form.pdfproj.json")
+	stubProjectDialogs(t, nil, func(name string) (string, bool, error) {
+		if name != "form.pdfproj.json" {
+			t.Fatalf("default name = %q, want form.pdfproj.json", name)
+		}
+		return path, true, nil
+	}, nil)
+
+	want := []byte(`{"version":1,"app":"pdf-forms"}`)
+	win := &recordingWindow{}
+	saveNativeProject(testLogger(), win, nativeRequest{
+		ID:    "req-20",
+		Name:  "form.pdfproj.json",
+		Bytes: base64.StdEncoding.EncodeToString(want),
+	})
+
+	_, reply := decodeReply(t, win)
+	if reply.ID != "req-20" || !reply.OK || reply.Canceled {
+		t.Fatalf("unexpected reply: %+v", reply)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("file = %q, want %q", got, want)
+	}
+}
+
+func TestOpenNativeProjectSendsPickedFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "form.pdfproj.json")
+	want := []byte(`{"version":1}`)
+	if err := os.WriteFile(path, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stubProjectDialogs(t, func() (string, bool, error) { return path, true, nil }, nil, nil)
+
+	win := &recordingWindow{}
+	openNativeProject(testLogger(), win, "req-21")
+
+	_, reply := decodeReply(t, win)
+	if reply.ID != "req-21" || !reply.OK || reply.Canceled {
+		t.Fatalf("unexpected reply: %+v", reply)
+	}
+	got, err := base64.StdEncoding.DecodeString(reply.Bytes)
+	if err != nil {
+		t.Fatalf("decode bytes: %v", err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("bytes = %q, want %q", got, want)
+	}
+}
+
+func TestPrintNativePDFHandsTempFileToPrinter(t *testing.T) {
+	want := []byte("%PDF-1.7 printable")
+	var printed []byte
+	stubProjectDialogs(t, nil, nil, func(path string) (bool, error) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return false, err
+		}
+		printed = data
+		return true, nil
+	})
+
+	win := &recordingWindow{}
+	printNativePDF(testLogger(), win, nativeRequest{
+		ID:    "req-22",
+		Bytes: base64.StdEncoding.EncodeToString(want),
+	})
+
+	_, reply := decodeReply(t, win)
+	if reply.ID != "req-22" || !reply.OK || reply.Canceled {
+		t.Fatalf("unexpected reply: %+v", reply)
+	}
+	if string(printed) != string(want) {
+		t.Fatalf("printed bytes = %q, want %q", printed, want)
+	}
+}
+
+func TestPrintNativePDFCanceled(t *testing.T) {
+	stubProjectDialogs(t, nil, nil, func(string) (bool, error) { return false, nil })
+
+	win := &recordingWindow{}
+	printNativePDF(testLogger(), win, nativeRequest{
+		ID:    "req-23",
+		Bytes: base64.StdEncoding.EncodeToString([]byte("%PDF-1.7")),
+	})
+
+	_, reply := decodeReply(t, win)
+	if !reply.OK || !reply.Canceled {
+		t.Fatalf("unexpected reply: %+v", reply)
+	}
+}
+
+func TestHandleNativeMessageDispatchesSaveProject(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "via-bridge.pdfproj.json")
+	stubProjectDialogs(t, nil, func(string) (string, bool, error) {
+		return path, true, nil
+	}, nil)
+
+	win := &recordingWindow{}
+	raw := `{"e":"pdfForms.request","s":0,"d":{"id":"req-24","op":"saveProject","name":"form.pdfproj.json","bytes":"e30="}}`
+	handleNativeMessage(testLogger(), win, "pdfForms.request", raw)
+
+	_, reply := decodeReply(t, win)
+	if reply.ID != "req-24" || !reply.OK {
+		t.Fatalf("unexpected reply: %+v", reply)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("project was not written: %v", err)
+	}
+}
+
+func TestHandleNativeMessageDispatchesPrintPdf(t *testing.T) {
+	stubProjectDialogs(t, nil, nil, func(string) (bool, error) { return true, nil })
+
+	win := &recordingWindow{}
+	raw := `{"e":"pdfForms.request","s":0,"d":{"id":"req-25","op":"printPdf","bytes":"JVBERi0="}}`
+	handleNativeMessage(testLogger(), win, "pdfForms.request", raw)
+
+	_, reply := decodeReply(t, win)
+	if reply.ID != "req-25" || !reply.OK || reply.Canceled {
+		t.Fatalf("unexpected reply: %+v", reply)
 	}
 }
 

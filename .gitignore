@@ -7,6 +7,7 @@ web/tsconfig.tsbuildinfo
 
 # Go / native
 bin/
+dist/
 internal/webassets/dist/*
 !internal/webassets/dist/.gitkeep
 
@@ -15,3 +16,34 @@ internal/webassets/dist/*
 *.swp
 .idea/
 .vscode/
+
+# Secrets & local config — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+token*.txt
+
+# Local secrets / machine state
+data/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+
+# macOS app bundles
+*.app/
+*.app
+
+# Test / coverage output
+coverage.out
+*.test
+*.out
+
+# Node / web extras
+web/playwright-report/
+web/test-results/
+web/.env*

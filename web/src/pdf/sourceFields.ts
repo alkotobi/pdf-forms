@@ -9,6 +9,7 @@ import {
 } from "pdf-lib";
 import type { Field, PageMeta } from "../editor/types";
 import { pdfRectToNormalized } from "./coords";
+import { fontDescriptorFromAppearance } from "./fonts";
 
 const MAX_SOURCE_FIELDS = 5000;
 
@@ -222,6 +223,7 @@ export async function readSourceFields(
 
       const defaultAppearance =
         widget.getDefaultAppearance() ?? formField.acroField.getDefaultAppearance();
+      const font = fontDescriptorFromAppearance(defaultAppearance);
       const characteristics = widget.getAppearanceCharacteristics();
       const normalized = pdfRectToNormalized(normalizedRect, meta.crop, meta.rotation);
 
@@ -238,6 +240,9 @@ export async function readSourceFields(
         required: formField.isRequired(),
         readOnly: formField.isReadOnly(),
         fontSize: parseFontSize(defaultAppearance),
+        fontFamily: font.family,
+        bold: font.bold,
+        italic: font.italic,
         borderWidth: Math.max(0, widget.getBorderStyle()?.getWidth() ?? 0),
         borderColor: componentsToHex(characteristics?.getBorderColor() ?? []) ?? "#808080",
         backgroundColor: componentsToHex(characteristics?.getBackgroundColor() ?? []) ?? "#ffffff",

@@ -38,12 +38,14 @@ contains unrelated Go packages.
 - `history.test.ts` — snapshot capture, selection-only no-ops, stack capping,
   and undo/redo transitions.
 - `naming.test.ts` — unique `text_1`, `text_2`, … names and collision handling.
+- `fonts.test.ts` — family/bold/italic → standard font matrix, descriptor
+  round-trips, and default-appearance parsing for aliases and fallbacks.
 - `export.test.ts` — builds a PDF in memory with pdf-lib (including a rotated,
   offset-CropBox page), exports fields, reloads the bytes, and asserts the
-  AcroForm field name, page, rectangle, flags, and font. Also verifies imported
-  source fields are not recreated, dirty source fields are edited in place
-  (name, type, flags, colors, font size, fixed rectangle/value), and separate
-  page annotations receive the updated metadata.
+  AcroForm field name, page, rectangle, flags, and font family/style. Also
+  verifies imported source fields are not recreated, dirty source fields are
+  edited in place (name, type, flags, colors, font, fixed rectangle/value), and
+  separate page annotations receive the updated metadata.
 - `sourceFields.test.ts` — reads existing text widgets from an in-memory PDF,
   including rotation, CropBox, flags, colors, value, page mapping, separate
   field/page-widget objects, and reversed `/Rect` corners.
@@ -93,11 +95,28 @@ Use `testing/fstest` to avoid real files. Current coverage:
    a PNG/JPEG image; confirm it appears behind existing content.
 4. Undo/redo a drag, a property edit, and a background change. Copy the field
    and paste it; confirm the clone gets a unique name and a small offset.
-5. Set required/read-only, rename, change font size.
+5. Set required/read-only, rename, change font family/size/bold/italic.
 6. Export and open the result in Preview/Acrobat; confirm the field and flags.
 7. Repeat with an existing form: select an old field, edit its name, type,
    flags, and colors, attempt Delete (must not remove it), then export; the
    field and value must be present with the edits applied.
+
+## macOS app bundle
+
+`make build` (or `make app`) writes `dist/PDF Forms.app` and links the embedded
+`libnativeview.dylib` from `Contents/Frameworks`. The build fails if the
+executable or dylib references anything outside the bundle or macOS system
+paths. Verify with:
+
+```bash
+otool -L "dist/PDF Forms.app/Contents/MacOS/pdf-forms"
+otool -L "dist/PDF Forms.app/Contents/Frameworks/libnativeview.dylib"
+codesign --verify --deep --strict "dist/PDF Forms.app"
+open "dist/PDF Forms.app"
+```
+
+The bundle is ad-hoc signed by default. For distribution, pass a Developer ID
+with `make app CODESIGN_ID="Developer ID Application: ..."`.
 
 ## What to add with changes
 

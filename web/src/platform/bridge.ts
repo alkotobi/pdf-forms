@@ -191,16 +191,20 @@ export async function pickImageFile(): Promise<PageBackgroundImage | null> {
   };
 }
 
-function downloadPdf(bytes: Uint8Array, name: string): void {
+function downloadBytes(bytes: Uint8Array, name: string, mimeType: string): void {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
-  const blob = new Blob([copy], { type: "application/pdf" });
+  const blob = new Blob([copy], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = name;
   anchor.click();
   URL.revokeObjectURL(url);
+}
+
+function downloadPdf(bytes: Uint8Array, name: string): void {
+  downloadBytes(bytes, name, "application/pdf");
 }
 
 /** Save PDF bytes, using the native save dialog in nativeView. */
@@ -216,4 +220,125 @@ export async function savePdf(bytes: Uint8Array, name: string): Promise<void> {
     bytes: bytesToBase64(bytes),
   });
   if (result.canceled) return;
+}
+
+export async function saveProjectFile(text: string, name: string): Promise<boolean> {
+  const bytes = new TextEncoder().encode(text);
+  if (!isNativeView()) {
+    downloadBytes(bytes, name, "application/json");
+    return true;
+  }
+  const result = await nativeRequest({
+    op: "saveProject",
+    name,
+    bytes: bytesToBase64(bytes),
+  });
+  return !result.canceled;
+}
+
+export async function pickProjectFile(): Promise<{ name: string; text: string } | null> {
+  if (!isNativeView()) {
+    return new Promise((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = ".json,.pdfproj.json,application/json";
+      input.addEventListener("change", () => {
+        const file = input.files?.[0];
+        if (!file) {
+          resolve(null);
+          return;
+        }
+        void file.text().then((text) => resolve({ name: file.name, text }));
+      });
+      input.addEventListener("cancel", () => resolve(null));
+      input.click();
+    });
+  }
+  const result = await nativeRequest({ op: "openProject" });
+  if (result.canceled) return null;
+  if (!result.name || !result.bytes) throw new Error("Native file picker returned no project data");
+  return { name: result.name, text: new TextDecoder().decode(base64ToBytes(result.bytes)) };
+}
+
+export async function pickOpenFile(): Promise<
+  | { kind: "pdf"; source: PdfSource }
+  | { kind: "project"; name: string; text: string }
+  | null
+> {
+  if (!isNativeView()) {
+    return new Promise((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "application/pdf,.pdf,.json,.pdfproj.json";
+      input.addEventListener("change", () => {
+        const file = input.files?.[0];
+        if (!file) {
+          resolve(null);
+          return;
+        }
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith(".json")) {
+          void file.text().then((text) => resolve({ kind: "project", name: file.name, text }));
+          return;
+        }
+        void file.arrayBuffer().then((buffer) => {
+          resolve({ kind: "pdf", source: { name: file.name, bytes: new Uint8Array(buffer) } });
+        });
+      });
+      input.addEventListener("cancel", () => resolve(null));
+      input.click();
+    });
+  }
+  // Native: try openPdf dialog; users can use Open Project separately.
+  const picked = await pickPdfFile();
+  return picked ? { kind: "pdf", source: picked } : null;
+}
+
+export async function printPdf(bytes: Uint8Array, name: string): Promise<void> {
+  if (isNativeView()) {
+    const result = await nativeRequest({
+      op: "printPdf",
+      name,
+      bytes: bytesToBase64(bytes),
+    });
+    if (result.canceled) return;
+    return;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  const iframe = document.createElement("iframe");
+  iframe.style.position = "fixed";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  iframe.src = url;
+  const cleanup = () => {
+    iframe.remove();
+    URL.revokeObjectURL(url);
+  };
+  await new Promise<void>((resolve, reject) => {
+    iframe.onload = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+        // Give the print dialog time to capture the document before cleanup.
+        window.setTimeout(() => {
+          cleanup();
+          resolve();
+        }, 1000);
+      } catch (error) {
+        cleanup();
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    };
+    iframe.onerror = () => {
+      cleanup();
+      reject(new Error("Could not load PDF for printing."));
+    };
+    document.body.append(iframe);
+  });
 }

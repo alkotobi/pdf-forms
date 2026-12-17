@@ -2,12 +2,21 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import { useEditorStore } from "../editor/store";
-import { createBlankPdf } from "../pdf/blank";
-import { exportPdf, outputPdfName } from "../pdf/export";
-import { pickPdfFile, savePdf } from "../platform/bridge";
+import { createBlankPdf, createBlankPdfForPages } from "../pdf/blank";
+import { exportFilledPdf, exportPdf, outputPdfName } from "../pdf/export";
+import { parseProject, projectFileName, serializeProject } from "../editor/project";
+import {
+  pickOpenFile,
+  pickProjectFile,
+  printPdf,
+  savePdf,
+  saveProjectFile,
+} from "../platform/bridge";
+import { DirtyPrompt } from "./DirtyPrompt";
 import { DocumentView } from "./DocumentView";
 import { PropertyPanel } from "./PropertyPanel";
 import { Toolbar } from "./Toolbar";
+import { useDirtyPrompt } from "./useDirtyPrompt";
 
 function isTextInput(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -19,6 +28,21 @@ function isTextInput(target: EventTarget | null): boolean {
   );
 }
 
+/** Arrow key → unit direction for keyboard nudging. */
+const NUDGE_DIRECTIONS: Record<string, { x: number; y: number }> = {
+  ArrowLeft: { x: -1, y: 0 },
+  ArrowRight: { x: 1, y: 0 },
+  ArrowUp: { x: 0, y: -1 },
+  ArrowDown: { x: 0, y: 1 },
+};
+
+/** Arrow keys move the selected field by 1pt, or 10pt with Shift. */
+const NUDGE_STEP = 1;
+const NUDGE_STEP_SHIFT = 10;
+
+/** Consecutive nudges inside this window collapse into one undo step. */
+const NUDGE_GESTURE_MS = 400;
+
 export function App() {
   const source = useEditorStore((state) => state.source);
   const doc = useEditorStore((state) => state.doc);
@@ -27,15 +51,51 @@ export function App() {
   const pageStyles = useEditorStore((state) => state.pageStyles);
   const loading = useEditorStore((state) => state.loading);
   const storeError = useEditorStore((state) => state.error);
+  const mode = useEditorStore((state) => state.mode);
+  const dirty = useEditorStore((state) => state.dirty);
+  const previewValues = useEditorStore((state) => state.previewValues);
   const openPdf = useEditorStore((state) => state.openPdf);
   const setZoom = useEditorStore((state) => state.setZoom);
 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const {
+    open: dirtyPromptOpen,
+    confirm: confirmDirty,
+    decide: decideDirty,
+  } = useDirtyPrompt();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const nudgeTimer = useRef<number | null>(null);
+
+  const handleSaveProject = useCallback(async (): Promise<boolean> => {
+    const state = useEditorStore.getState();
+    if (!state.source) return false;
+    const project = serializeProject(
+      { name: state.source.name, size: state.source.bytes.byteLength },
+      state.fields,
+      state.pageStyles,
+      state.pages,
+    );
+    const name = projectFileName(state.source.name);
+    const saved = await saveProjectFile(JSON.stringify(project, null, 2), name);
+    if (saved) {
+      useEditorStore.getState().markSaved();
+      setMessage(`Project saved as ${name}.`);
+    }
+    return saved;
+  }, []);
+
+  const ensureCanDiscard = useCallback(async (): Promise<boolean> => {
+    if (!useEditorStore.getState().dirty) return true;
+    const decision = await confirmDirty();
+    if (decision === "cancel") return false;
+    if (decision === "discard") return true;
+    return handleSaveProject();
+  }, [confirmDirty, handleSaveProject]);
 
   const handleNew = useCallback(async () => {
+    if (!(await ensureCanDiscard())) return;
     setBusy(true);
     setError(null);
     setMessage(null);
@@ -47,21 +107,72 @@ export function App() {
     } finally {
       setBusy(false);
     }
-  }, [openPdf]);
+  }, [ensureCanDiscard, openPdf]);
+
+  const openProjectText = useCallback(
+    async (text: string) => {
+      const project = parseProject(text);
+      const state = useEditorStore.getState();
+      const sourceMatches =
+        state.source &&
+        state.source.name === project.source.name &&
+        state.source.bytes.byteLength === project.source.size;
+
+      if (sourceMatches && state.source) {
+        if (!state.doc) {
+          await openPdf({ name: state.source.name, bytes: state.source.bytes });
+        }
+        useEditorStore.getState().applyProjectState(project.fields, project.pageStyles);
+        setMessage(`Project loaded: ${project.source.name}`);
+        return;
+      }
+
+      const bytes = await createBlankPdfForPages(project.pages);
+      await useEditorStore.getState().openProjectDocument(
+        { name: project.source.name, bytes },
+        project.fields,
+        project.pageStyles,
+      );
+      setMessage(`Project loaded: ${project.source.name}`);
+    },
+    [openPdf],
+  );
 
   const handleOpen = useCallback(async () => {
+    if (!(await ensureCanDiscard())) return;
     setBusy(true);
     setError(null);
     setMessage(null);
     try {
-      const picked = await pickPdfFile();
-      if (picked) await openPdf(picked);
+      const picked = await pickOpenFile();
+      if (!picked) return;
+      if (picked.kind === "project") {
+        await openProjectText(picked.text);
+      } else {
+        await openPdf(picked.source);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
-  }, [openPdf]);
+  }, [ensureCanDiscard, openPdf, openProjectText]);
+
+  const handleOpenProject = useCallback(async () => {
+    if (!(await ensureCanDiscard())) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const picked = await pickProjectFile();
+      if (!picked) return;
+      await openProjectText(picked.text);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }, [ensureCanDiscard, openProjectText]);
 
   const fitToWidth = useCallback(() => {
     const element = scrollRef.current;
@@ -78,6 +189,24 @@ export function App() {
   }, [fitToWidth]);
 
   useEffect(() => {
+    function onBeforeUnload(event: BeforeUnloadEvent) {
+      if (!useEditorStore.getState().dirty) return;
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
+
+  useEffect(() => {
+    function endNudgeGestureSoon() {
+      if (nudgeTimer.current !== null) window.clearTimeout(nudgeTimer.current);
+      nudgeTimer.current = window.setTimeout(() => {
+        nudgeTimer.current = null;
+        useEditorStore.getState().endHistoryGesture();
+      }, NUDGE_GESTURE_MS);
+    }
+
     function onKeyDown(event: KeyboardEvent) {
       if (isTextInput(event.target)) return;
       const store = useEditorStore.getState();
@@ -87,35 +216,61 @@ export function App() {
         ? store.fields.find((field) => field.id === store.selectedId)
         : undefined;
       const selectedEditor = selected?.origin === "editor";
+      const design = store.mode === "design";
 
       if (mod && !event.altKey && key === "z") {
+        if (!design) return;
         event.preventDefault();
         if (event.shiftKey) store.redo();
         else store.undo();
       } else if (mod && !event.altKey && key === "y") {
+        if (!design) return;
         event.preventDefault();
         store.redo();
-      } else if (mod && !event.altKey && key === "c" && selectedEditor) {
+      } else if (mod && !event.altKey && key === "c" && selectedEditor && design) {
         event.preventDefault();
         store.copyField();
-      } else if (mod && !event.altKey && key === "v" && store.clipboard) {
+      } else if (mod && !event.altKey && key === "v" && store.clipboard && design) {
         event.preventDefault();
         store.pasteField();
-      } else if (mod && !event.altKey && key === "d" && selectedEditor) {
+      } else if (mod && !event.altKey && key === "d" && selectedEditor && design) {
         event.preventDefault();
         store.duplicateField();
       } else if (event.key === "Escape") {
         store.setTool("select");
         store.select(null);
-      } else if ((event.key === "Delete" || event.key === "Backspace") && store.selectedId) {
+      } else if ((event.key === "Delete" || event.key === "Backspace") && store.selectedId && design) {
         event.preventDefault();
         store.removeField(store.selectedId);
-      } else if (key === "t" && !mod && !event.altKey) {
+      } else if (key === "t" && !mod && !event.altKey && design) {
         store.setTool("text");
+      } else if (key === "b" && !mod && !event.altKey && design) {
+        store.setTool("barcode");
+      } else if (design && selected && selectedEditor && !mod && !event.altKey && NUDGE_DIRECTIONS[event.key]) {
+        const page = store.pages.find((meta) => meta.index === selected.page);
+        if (!page) return;
+        const direction = NUDGE_DIRECTIONS[event.key];
+        if (!direction) return;
+        event.preventDefault();
+        const step = event.shiftKey ? NUDGE_STEP_SHIFT : NUDGE_STEP;
+        store.beginHistoryGesture();
+        store.nudgeField(
+          selected.id,
+          (direction.x * step) / page.width,
+          (direction.y * step) / page.height,
+        );
+        endNudgeGestureSoon();
       }
     }
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (nudgeTimer.current !== null) {
+        window.clearTimeout(nudgeTimer.current);
+        nudgeTimer.current = null;
+      }
+      useEditorStore.getState().endHistoryGesture();
+    };
   }, []);
 
   async function handleExport() {
@@ -134,20 +289,60 @@ export function App() {
     }
   }
 
+  async function handleSaveFilled() {
+    if (!source) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const bytes = await exportFilledPdf(source.bytes, pages, fields, pageStyles, previewValues);
+      const name = `${source.name.replace(/\.pdf$/i, "") || "document"}-filled.pdf`;
+      await savePdf(bytes, name);
+      setMessage("Filled PDF saved.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePrint() {
+    if (!source) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const bytes = await exportFilledPdf(source.bytes, pages, fields, pageStyles, previewValues);
+      const name = `${source.name.replace(/\.pdf$/i, "") || "document"}-filled.pdf`;
+      await printPdf(bytes, name);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function onDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
     const file = event.dataTransfer.files[0];
     if (!file) return;
-    if (!file.name.toLowerCase().endsWith(".pdf") && file.type !== "application/pdf") {
-      setError("Drop a PDF file.");
-      return;
-    }
+    const lower = file.name.toLowerCase();
     setBusy(true);
     setError(null);
     setMessage(null);
-    void file
-      .arrayBuffer()
-      .then((buffer) => openPdf({ name: file.name, bytes: new Uint8Array(buffer) }))
+    void (async () => {
+      if (!(await ensureCanDiscard())) return;
+      if (lower.endsWith(".pdfproj.json") || lower.endsWith(".json")) {
+        const text = await file.text();
+        await openProjectText(text);
+        return;
+      }
+      if (!lower.endsWith(".pdf") && file.type !== "application/pdf") {
+        throw new Error("Drop a PDF or .pdfproj.json file.");
+      }
+      const buffer = await file.arrayBuffer();
+      await openPdf({ name: file.name, bytes: new Uint8Array(buffer) });
+    })()
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
       .finally(() => setBusy(false));
   }
@@ -165,8 +360,12 @@ export function App() {
         busy={busy}
         onNew={() => void handleNew()}
         onOpen={() => void handleOpen()}
+        onOpenProject={() => void handleOpenProject()}
+        onSaveProject={() => void handleSaveProject()}
         onFit={fitToWidth}
         onExport={handleExport}
+        onSaveFilled={() => void handleSaveFilled()}
+        onPrint={() => void handlePrint()}
       />
 
       {visibleError ? (
@@ -179,6 +378,14 @@ export function App() {
       ) : null}
       {message ? <div className="banner success">{message}</div> : null}
 
+      {dirtyPromptOpen ? (
+        <DirtyPrompt
+          onSave={() => decideDirty("save")}
+          onDiscard={() => decideDirty("discard")}
+          onCancel={() => decideDirty("cancel")}
+        />
+      ) : null}
+
       <div className="workspace">
         {source && doc ? (
           <DocumentView scrollRef={scrollRef} />
@@ -187,8 +394,8 @@ export function App() {
             <div className="empty-card">
               <h1>Design fillable PDF forms</h1>
               <p>
-                Open a PDF, place text fields by dragging on the page, then export a real AcroForm
-                that works in Acrobat, Preview, and browsers.
+                Open a PDF, place text and QR barcode fields by dragging on the page, then export a real AcroForm
+                or a filled flattened PDF.
               </p>
               <div className="empty-actions">
                 <button
@@ -209,7 +416,7 @@ export function App() {
                   New blank PDF
                 </button>
               </div>
-              <p className="muted small">or drop a PDF anywhere in this window</p>
+              <p className="muted small">or drop a PDF or project anywhere in this window</p>
             </div>
           </section>
         )}
@@ -221,7 +428,7 @@ export function App() {
       ) : null}
 
       <footer className="status">
-        Local only · PDFs never leave this device · select tool: Esc · place text: T
+        Local only · PDFs never leave this device · mode: {mode} · select: Esc · text: T · barcode: B{dirty ? " · unsaved changes" : ""}
       </footer>
     </div>
   );
