@@ -8,6 +8,7 @@ import {
   PDFTextField,
 } from "pdf-lib";
 import type { Field, PageMeta } from "../editor/types";
+import { TRANSPARENT_BACKGROUND } from "./colors";
 import { pdfRectToNormalized } from "./coords";
 import { fontDescriptorFromAppearance } from "./fonts";
 
@@ -225,6 +226,7 @@ export async function readSourceFields(
         widget.getDefaultAppearance() ?? formField.acroField.getDefaultAppearance();
       const font = fontDescriptorFromAppearance(defaultAppearance);
       const characteristics = widget.getAppearanceCharacteristics();
+      const background = characteristics?.getBackgroundColor();
       const normalized = pdfRectToNormalized(normalizedRect, meta.crop, meta.rotation);
 
       fields.push({
@@ -245,7 +247,11 @@ export async function readSourceFields(
         italic: font.italic,
         borderWidth: Math.max(0, widget.getBorderStyle()?.getWidth() ?? 0),
         borderColor: componentsToHex(characteristics?.getBorderColor() ?? []) ?? "#808080",
-        backgroundColor: componentsToHex(characteristics?.getBackgroundColor() ?? []) ?? "#ffffff",
+        // No /BG means the widget draws no fill; keep that as transparent so a
+        // re-export does not invent a white background.
+        backgroundColor: background
+          ? componentsToHex(background) ?? "#ffffff"
+          : TRANSPARENT_BACKGROUND,
         textColor: parseColor(defaultAppearance) ?? "#000000",
         defaultValue: value || undefined,
       });

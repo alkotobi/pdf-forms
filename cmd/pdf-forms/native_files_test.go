@@ -346,7 +346,7 @@ func TestHandleNativeMessageDispatchesSaveProject(t *testing.T) {
 
 	win := &recordingWindow{}
 	raw := `{"e":"pdfForms.request","s":0,"d":{"id":"req-24","op":"saveProject","name":"form.pdfproj.json","bytes":"e30="}}`
-	handleNativeMessage(testLogger(), win, "pdfForms.request", raw)
+	handleNativeMessage(testLogger(), win, nil, "pdfForms.request", raw)
 
 	_, reply := decodeReply(t, win)
 	if reply.ID != "req-24" || !reply.OK {
@@ -362,7 +362,7 @@ func TestHandleNativeMessageDispatchesPrintPdf(t *testing.T) {
 
 	win := &recordingWindow{}
 	raw := `{"e":"pdfForms.request","s":0,"d":{"id":"req-25","op":"printPdf","bytes":"JVBERi0="}}`
-	handleNativeMessage(testLogger(), win, "pdfForms.request", raw)
+	handleNativeMessage(testLogger(), win, nil, "pdfForms.request", raw)
 
 	_, reply := decodeReply(t, win)
 	if reply.ID != "req-25" || !reply.OK || reply.Canceled {
@@ -380,7 +380,7 @@ func TestHandleNativeMessageDispatchesOpen(t *testing.T) {
 
 	win := &recordingWindow{}
 	raw := `{"e":"pdfForms.request","s":0,"d":{"id":"req-5","op":"openPdf"}}`
-	handleNativeMessage(testLogger(), win, "pdfForms.request", raw)
+	handleNativeMessage(testLogger(), win, nil, "pdfForms.request", raw)
 
 	_, reply := decodeReply(t, win)
 	if reply.ID != "req-5" || !reply.OK {
@@ -398,7 +398,7 @@ func TestHandleNativeMessageDispatchesOpenImage(t *testing.T) {
 
 	win := &recordingWindow{}
 	raw := `{"e":"pdfForms.request","s":0,"d":{"id":"req-6","op":"openImage"}}`
-	handleNativeMessage(testLogger(), win, "pdfForms.request", raw)
+	handleNativeMessage(testLogger(), win, nil, "pdfForms.request", raw)
 
 	_, reply := decodeReply(t, win)
 	if reply.ID != "req-6" || !reply.OK {
@@ -408,8 +408,32 @@ func TestHandleNativeMessageDispatchesOpenImage(t *testing.T) {
 
 func TestHandleNativeMessageIgnoresOtherEvents(t *testing.T) {
 	win := &recordingWindow{}
-	handleNativeMessage(testLogger(), win, "other", `{}`)
+	handleNativeMessage(testLogger(), win, nil, "other", `{}`)
 	if len(win.payloads) != 0 {
 		t.Fatalf("got %d replies, want 0", len(win.payloads))
+	}
+}
+
+func TestHandleNativeMessageChatUnavailable(t *testing.T) {
+	stubDialog(t, nil, nil, nil)
+	win := &recordingWindow{}
+	raw := `{"d":{"id":"req-chat","op":"chatSend","prompt":"hi"}}`
+	handleNativeMessage(testLogger(), win, nil, "pdfForms.request", raw)
+
+	_, reply := decodeReply(t, win)
+	if reply.OK || !strings.Contains(reply.Error, "AI chat unavailable") {
+		t.Fatalf("unexpected reply: %+v", reply)
+	}
+}
+
+func TestHandleNativeMessageChatAbortUnavailable(t *testing.T) {
+	stubDialog(t, nil, nil, nil)
+	win := &recordingWindow{}
+	raw := `{"d":{"id":"req-chat2","op":"chatAbort","runId":"x"}}`
+	handleNativeMessage(testLogger(), win, nil, "pdfForms.request", raw)
+
+	_, reply := decodeReply(t, win)
+	if !reply.OK || reply.Error != "" {
+		t.Fatalf("unexpected reply: %+v", reply)
 	}
 }

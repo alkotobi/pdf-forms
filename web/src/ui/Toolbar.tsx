@@ -1,30 +1,37 @@
 // Top toolbar: open, tool selection, zoom, and export.
 
+import { executeCommand } from "../editor/commands";
 import { useEditorStore } from "../editor/store";
 
-interface ToolbarProps {
-  busy: boolean;
-  onNew: () => void;
-  onOpen: () => void;
-  onOpenProject: () => void;
-  onSaveProject: () => void;
-  onFit: () => void;
-  onExport: () => void;
-  onSaveFilled: () => void;
-  onPrint: () => void;
-}
-
-export function Toolbar({
-  busy,
-  onNew,
-  onOpen,
-  onOpenProject,
-  onSaveProject,
-  onFit,
-  onExport,
-  onSaveFilled,
-  onPrint,
-}: ToolbarProps) {
+ interface ToolbarProps {
+   busy: boolean;
+   chatOpen: boolean;
+   onNew: () => void;
+   onOpen: () => void;
+   onOpenProject: () => void;
+   onSaveProject: () => void;
+   onFit: () => void;
+   onExport: () => void;
+   onSaveFilled: () => void;
+   onPrint: () => void;
+   onToggleChat: () => void;
+   onOpenBatch: () => void;
+ }
+ 
+ export function Toolbar({
+   busy,
+   chatOpen,
+   onNew,
+   onOpen,
+   onOpenProject,
+   onSaveProject,
+   onFit,
+   onExport,
+   onSaveFilled,
+   onPrint,
+   onToggleChat,
+   onOpenBatch,
+ }: ToolbarProps) {
   const source = useEditorStore((state) => state.source);
   const pages = useEditorStore((state) => state.pages);
   const fields = useEditorStore((state) => state.fields);
@@ -36,13 +43,7 @@ export function Toolbar({
   const canRedo = useEditorStore((state) => state.future.length > 0);
   const mode = useEditorStore((state) => state.mode);
   const dirty = useEditorStore((state) => state.dirty);
-  const setTool = useEditorStore((state) => state.setTool);
-  const setMode = useEditorStore((state) => state.setMode);
-  const setZoom = useEditorStore((state) => state.setZoom);
-  const undo = useEditorStore((state) => state.undo);
-  const redo = useEditorStore((state) => state.redo);
-  const copyField = useEditorStore((state) => state.copyField);
-  const pasteField = useEditorStore((state) => state.pasteField);
+  const run = (name: string, args?: unknown) => { void executeCommand(name, args); };
 
   const selected = fields.find((field) => field.id === selectedId);
   const canCopy = mode === "design" && selected?.origin === "editor";
@@ -90,7 +91,7 @@ export function Toolbar({
           <button
             type="button"
             className={`button tool${mode === "design" ? " is-active" : ""}`}
-            onClick={() => setMode("design")}
+            onClick={() => run("mode_set", { mode: "design" })}
             data-testid="mode-design"
           >
             Design
@@ -98,7 +99,7 @@ export function Toolbar({
           <button
             type="button"
             className={`button tool${mode === "preview" ? " is-active" : ""}`}
-            onClick={() => setMode("preview")}
+            onClick={() => run("mode_set", { mode: "preview" })}
             data-testid="mode-preview"
           >
             Preview
@@ -110,7 +111,7 @@ export function Toolbar({
         <button
           type="button"
           className={`button tool${tool === "select" ? " is-active" : ""}`}
-          onClick={() => setTool("select")}
+          onClick={() => run("tool_set", { tool: "select" })}
           disabled={!design}
           data-testid="tool-select"
         >
@@ -119,7 +120,7 @@ export function Toolbar({
         <button
           type="button"
           className={`button tool${tool === "text" ? " is-active" : ""}`}
-          onClick={() => setTool("text")}
+          onClick={() => run("tool_set", { tool: "text" })}
           disabled={!design}
           data-testid="tool-text"
         >
@@ -128,7 +129,7 @@ export function Toolbar({
         <button
           type="button"
           className={`button tool${tool === "barcode" ? " is-active" : ""}`}
-          onClick={() => setTool("barcode")}
+          onClick={() => run("tool_set", { tool: "barcode" })}
           disabled={!design}
           data-testid="tool-barcode"
         >
@@ -137,29 +138,29 @@ export function Toolbar({
       </div>
 
       <div className="tool-group" role="group" aria-label="History">
-        <button type="button" className="button" onClick={undo} disabled={!hasDoc || !canUndo || !design} data-testid="undo">
+        <button type="button" className="button" onClick={() => run("undo")} disabled={!hasDoc || !canUndo || !design} data-testid="undo">
           Undo
         </button>
-        <button type="button" className="button" onClick={redo} disabled={!hasDoc || !canRedo || !design} data-testid="redo">
+        <button type="button" className="button" onClick={() => run("redo")} disabled={!hasDoc || !canRedo || !design} data-testid="redo">
           Redo
         </button>
       </div>
 
       <div className="tool-group" role="group" aria-label="Clipboard">
-        <button type="button" className="button" onClick={() => copyField()} disabled={!canCopy} data-testid="copy-field">
+        <button type="button" className="button" onClick={() => run("field_copy")} disabled={!canCopy} data-testid="copy-field">
           Copy
         </button>
-        <button type="button" className="button" onClick={pasteField} disabled={!hasDoc || clipboard === null || !design} data-testid="paste-field">
+        <button type="button" className="button" onClick={() => run("field_paste")} disabled={!hasDoc || clipboard === null || !design} data-testid="paste-field">
           Paste
         </button>
       </div>
 
       <div className="tool-group" role="group" aria-label="Zoom">
-        <button type="button" className="button icon" onClick={() => setZoom(zoom - 0.1)} disabled={!hasDoc} aria-label="Zoom out">
+        <button type="button" className="button icon" onClick={() => run("zoom_set", { zoom: zoom - 0.1 })} disabled={!hasDoc} aria-label="Zoom out">
           −
         </button>
         <span className="zoom-label" data-testid="zoom-label">{Math.round(zoom * 100)}%</span>
-        <button type="button" className="button icon" onClick={() => setZoom(zoom + 0.1)} disabled={!hasDoc} aria-label="Zoom in">
+        <button type="button" className="button icon" onClick={() => run("zoom_set", { zoom: zoom + 0.1 })} disabled={!hasDoc} aria-label="Zoom in">
           +
         </button>
         <button type="button" className="button" onClick={onFit} disabled={!hasDoc}>
@@ -174,6 +175,20 @@ export function Toolbar({
         {pages.length > 0 ? ` · ${fields.length} field${fields.length === 1 ? "" : "s"}` : ""}
         {hasDoc ? ` · ${mode}` : ""}
       </span>
+
+       <button type="button" className="button" onClick={onOpenBatch} disabled={!hasDoc || busy} data-testid="open-batch">
+         Batch Fill
+       </button>
+ 
+       <button
+         type="button"
+         className={`button${chatOpen ? " is-active" : ""}`}
+         onClick={onToggleChat}
+         data-testid="toggle-chat"
+         aria-pressed={chatOpen}
+       >
+         AI Chat
+       </button>
 
       {mode === "preview" ? (
         <>

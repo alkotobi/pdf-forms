@@ -57,6 +57,18 @@ static void nvgo_limit_to_image(NSOpenPanel *panel) {
   }
 }
 
+static void nvgo_limit_to_xlsx(NSOpenPanel *panel) {
+  if (@available(macOS 11.0, *)) {
+    UTType *xlsx = [UTType typeWithIdentifier:@"org.openxmlformats.spreadsheetml.sheet"];
+    if (xlsx) [panel setAllowedContentTypes:@[ xlsx ]];
+  } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [panel setAllowedFileTypes:@[ @"xlsx" ]];
+#pragma clang diagnostic pop
+  }
+}
+
 int nvgo_open_pdf(const char *message, char **out_path) {
   if (out_path) *out_path = NULL;
   @autoreleasepool {
@@ -85,6 +97,46 @@ int nvgo_open_image(const char *message, char **out_path) {
     [panel setCanChooseDirectories:NO];
     [panel setAllowsMultipleSelection:NO];
     nvgo_limit_to_image(panel);
+    if (message) [panel setMessage:[NSString stringWithUTF8String:message]];
+
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([panel runModal] != NSModalResponseOK) return 0;
+
+    NSURL *url = [[panel URLs] firstObject];
+    if (!url) return 0;
+    if (out_path) *out_path = nvgo_dup_cstring([url path]);
+    return 1;
+  }
+}
+
+int nvgo_open_xlsx(const char *message, char **out_path) {
+  if (out_path) *out_path = NULL;
+  @autoreleasepool {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    [panel setCanChooseFiles:YES];
+    [panel setCanChooseDirectories:NO];
+    [panel setAllowsMultipleSelection:NO];
+    nvgo_limit_to_xlsx(panel);
+    if (message) [panel setMessage:[NSString stringWithUTF8String:message]];
+
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([panel runModal] != NSModalResponseOK) return 0;
+
+    NSURL *url = [[panel URLs] firstObject];
+    if (!url) return 0;
+    if (out_path) *out_path = nvgo_dup_cstring([url path]);
+    return 1;
+  }
+}
+
+int nvgo_open_folder(const char *message, char **out_path) {
+  if (out_path) *out_path = NULL;
+  @autoreleasepool {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    [panel setCanChooseFiles:NO];
+    [panel setCanChooseDirectories:YES];
+    [panel setAllowsMultipleSelection:NO];
+    [panel setCanCreateDirectories:YES];
     if (message) [panel setMessage:[NSString stringWithUTF8String:message]];
 
     [NSApp activateIgnoringOtherApps:YES];

@@ -150,6 +150,37 @@ describe("exportPdf", () => {
     expect(rect.height).toBeCloseTo(expected.h, 4);
   });
 
+  it("writes a transparent background without a fill color", async () => {
+    const fixture = await makeFixture([{}]);
+    const fields = [
+      textField({
+        id: "transparent",
+        name: "transparent",
+        page: 0,
+        rect: { x: 0.1, y: 0.1, w: 0.3, h: 0.05 },
+        backgroundColor: "transparent",
+      }),
+      textField({
+        id: "solid",
+        name: "solid",
+        page: 0,
+        rect: { x: 0.5, y: 0.1, w: 0.3, h: 0.05 },
+      }),
+    ];
+
+    const bytes = await exportPdf(fixture.bytes, fixture.pages, fields);
+    const doc = await PDFDocument.load(bytes);
+    const form = doc.getForm();
+
+    const transparentWidget = form.getTextField("transparent").acroField.getWidgets()[0];
+    if (!transparentWidget) throw new Error("missing transparent widget");
+    expect(transparentWidget.getAppearanceCharacteristics()?.getBackgroundColor()).toBeUndefined();
+
+    const solidWidget = form.getTextField("solid").acroField.getWidgets()[0];
+    if (!solidWidget) throw new Error("missing solid widget");
+    expect(solidWidget.getAppearanceCharacteristics()?.getBackgroundColor()).toEqual([1, 1, 1]);
+  });
+
   it("writes the selected font family and style", async () => {
     const fixture = await makeFixture([{}]);
     const fields = [
@@ -358,6 +389,44 @@ describe("exportPdf", () => {
     expect(rect.y).toBeCloseTo(originalRect.y, 4);
     expect(rect.width).toBeCloseTo(originalRect.width, 4);
     expect(rect.height).toBeCloseTo(originalRect.height, 4);
+  });
+
+  it("removes the background fill when a source field is edited to transparent", async () => {
+    const source = await PDFDocument.create();
+    const page = source.addPage([600, 800]);
+    const existing = source.getForm().createTextField("notes");
+    existing.addToPage(page, { x: 20, y: 20, width: 120, height: 24, borderWidth: 1 });
+    const sourceWidget = existing.acroField.getWidgets()[0];
+    if (!sourceWidget) throw new Error("missing fixture widget");
+    expect(sourceWidget.getAppearanceCharacteristics()?.getBackgroundColor()).toEqual([1, 1, 1]);
+
+    const sourceBytes = await source.save();
+    const pages: PageMeta[] = [
+      { index: 0, width: 600, height: 800, crop: page.getCropBox(), rotation: 0 },
+    ];
+    const imported = await readSourceFields(sourceBytes, pages);
+    const original = imported.fields[0];
+    if (!original) throw new Error("missing imported source field");
+    expect(original.backgroundColor).toBe("#ffffff");
+
+    const transparent: Field = {
+      ...original,
+      sourceDirty: true,
+      backgroundColor: "transparent",
+    };
+    const bytes = await exportPdf(sourceBytes, pages, [transparent]);
+    const doc = await PDFDocument.load(bytes);
+    const widget = doc.getForm().getTextField("notes").acroField.getWidgets()[0];
+    if (!widget) throw new Error("missing edited widget");
+    expect(widget.getAppearanceCharacteristics()?.getBackgroundColor()).toBeUndefined();
+
+    // A later edit that keeps the transparent background must not re-add a fill.
+    const resized: Field = { ...transparent, fontSize: 10 };
+    const resizedBytes = await exportPdf(sourceBytes, pages, [resized]);
+    const resizedDoc = await PDFDocument.load(resizedBytes);
+    const resizedWidget = resizedDoc.getForm().getTextField("notes").acroField.getWidgets()[0];
+    if (!resizedWidget) throw new Error("missing resized widget");
+    expect(resizedWidget.getAppearanceCharacteristics()?.getBackgroundColor()).toBeUndefined();
   });
 
   it("updates the separate page annotation used by some PDF producers", async () => {

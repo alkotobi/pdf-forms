@@ -269,6 +269,47 @@ test("place a text field and export a fillable PDF", async ({ page }) => {
   expect(widget?.getAppearanceCharacteristics()?.getBorderColor()).toEqual([1, 0, 0]);
 });
 
+test("makes a field background transparent and exports it", async ({ page }) => {
+  const pdf = await makeSamplePdf();
+
+  await page.goto("/");
+  await expect(page.getByTestId("app")).toBeVisible();
+
+  const chooserPromise = page.waitForEvent("filechooser");
+  await page.getByTestId("open-pdf").click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({ name: "sample.pdf", mimeType: "application/pdf", buffer: pdf });
+
+  await expect(page.getByTestId("page-1")).toBeVisible();
+  const overlay = page.getByTestId("page-overlay-1");
+  const box = await overlay.boundingBox();
+  if (!box) throw new Error("overlay has no bounding box");
+
+  await page.getByTestId("tool-text").click();
+  await page.mouse.move(box.x + 40, box.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 240, box.y + 120, { steps: 8 });
+  await page.mouse.up();
+
+  const transparent = page.getByTestId("field-background-transparent");
+  await expect(transparent).toBeVisible();
+  await expect(transparent).not.toBeChecked();
+  await transparent.check();
+  await expect(transparent).toBeChecked();
+  await expect(page.getByTestId("field-background-color")).toBeDisabled();
+
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByTestId("export-pdf").click();
+  const download = await downloadPromise;
+  const path = await download.path();
+  if (!path) throw new Error("download has no path");
+
+  const bytes = await readFile(path);
+  const exported = await PDFDocument.load(bytes);
+  const widget = exported.getForm().getTextField("text_1").acroField.getWidgets()[0];
+  expect(widget?.getAppearanceCharacteristics()?.getBackgroundColor()).toBeUndefined();
+});
+
 test("shows page background color and image in the editor immediately", async ({ page }) => {
   const pdf = await makePdfWithCenterMark();
 

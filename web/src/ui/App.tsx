@@ -1,22 +1,29 @@
 // Application shell: toolbar, pages, inspector, open/export wiring.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from "react";
-import { useEditorStore } from "../editor/store";
-import { createBlankPdf, createBlankPdfForPages } from "../pdf/blank";
-import { exportFilledPdf, exportPdf, outputPdfName } from "../pdf/export";
-import { parseProject, projectFileName, serializeProject } from "../editor/project";
-import {
-  pickOpenFile,
-  pickProjectFile,
-  printPdf,
-  savePdf,
-  saveProjectFile,
-} from "../platform/bridge";
-import { DirtyPrompt } from "./DirtyPrompt";
-import { DocumentView } from "./DocumentView";
-import { PropertyPanel } from "./PropertyPanel";
-import { Toolbar } from "./Toolbar";
-import { useDirtyPrompt } from "./useDirtyPrompt";
+ import { useEditorStore } from "../editor/store";
+ import { createBlankPdf, createBlankPdfForPages } from "../pdf/blank";
+ import { exportFilledPdf, exportPdf, outputPdfName } from "../pdf/export";
+ import { parseProject, projectFileName, serializeProject } from "../editor/project";
+ import {
+   onBatchEvent,
+   pickImageFile,
+   pickOpenFile,
+   pickProjectFile,
+   printPdf,
+   savePdf,
+   saveProjectFile,
+   type BatchEvent,
+ } from "../platform/bridge";
+ import { wireToolBridge } from "../platform/toolBridge";
+ import { registerAppHandlers, ok, err, type CommandResult } from "../editor/commands";
+ import { BatchModal } from "./BatchModal";
+ import { ChatPanel } from "./ChatPanel";
+ import { DirtyPrompt } from "./DirtyPrompt";
+ import { DocumentView } from "./DocumentView";
+ import { PropertyPanel } from "./PropertyPanel";
+ import { Toolbar } from "./Toolbar";
+ import { useDirtyPrompt } from "./useDirtyPrompt";
 
 function isTextInput(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -57,14 +64,17 @@ export function App() {
   const openPdf = useEditorStore((state) => state.openPdf);
   const setZoom = useEditorStore((state) => state.setZoom);
 
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const {
-    open: dirtyPromptOpen,
-    confirm: confirmDirty,
-    decide: decideDirty,
-  } = useDirtyPrompt();
+   const [busy, setBusy] = useState(false);
+   const [message, setMessage] = useState<string | null>(null);
+   const [error, setError] = useState<string | null>(null);
+   const [chatOpen, setChatOpen] = useState(false);
+   const [batch, setBatch] = useState<BatchEvent | null>(null);
+   const [batchOpen, setBatchOpen] = useState(false);
+   const {
+     open: dirtyPromptOpen,
+     confirm: confirmDirty,
+     decide: decideDirty,
+   } = useDirtyPrompt();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const nudgeTimer = useRef<number | null>(null);
 
@@ -184,6 +194,49 @@ export function App() {
     }
   }, [pages, setZoom]);
 
+  const handleExportFilledBytes = useCallback(async (name?: string): Promise<CommandResult<{ name: string; bytesBase64: string }>> => {
+    const s = useEditorStore.getState();
+    if (!s.source) return err("No PDF open");
+    try {
+      const bytes = await exportFilledPdf(s.source.bytes, s.pages, s.fields, s.pageStyles, s.previewValues);
+      const outName = name || `${s.source.name.replace(/\.pdf$/i, "") || "document"}-filled.pdf`;
+      let binary = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      return ok({ name: outName, bytesBase64: btoa(binary) });
+    } catch (cause) {
+      return err(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, []);
+
+   useEffect(() => {
+     wireToolBridge();
+   }, []);
+ 
+   useEffect(() => {
+     return onBatchEvent((ev) => {
+       setBatch(ev);
+       if (ev.kind === "done") {
+         setMessage(`Batch done: ${ev.okCount}/${ev.total} PDFs saved.`);
+       }
+     });
+   }, []);
+
+  useEffect(() => {
+    registerAppHandlers({
+      openPdf: async () => { await handleOpen(); return ok({ opened: true }); },
+      openProject: async () => { await handleOpenProject(); return ok({ opened: true }); },
+      saveProject: async () => { const saved = await handleSaveProject(); return ok({ saved }); },
+      exportPdf: async () => { await handleExport(); return ok({ exported: true }); },
+      exportFilledPdf: async (name?: string) => { await handleSaveFilled(name); return ok({ exported: true }); },
+      exportFilledPdfBytes: handleExportFilledBytes,
+      print: async () => { await handlePrint(); return ok({ printed: true }); },
+      newBlank: async () => { await handleNew(); return ok({ created: true }); },
+      fitWidth: async () => { fitToWidth(); return ok({ zoom: useEditorStore.getState().zoom }); },
+      pickBackgroundImage: async () => pickImageFile(),
+    });
+  });
+
   useLayoutEffect(() => {
     fitToWidth();
   }, [fitToWidth]);
@@ -289,14 +342,15 @@ export function App() {
     }
   }
 
-  async function handleSaveFilled() {
-    if (!source) return;
+  async function handleSaveFilled(nameArg?: string) {
+    const s = useEditorStore.getState();
+    if (!s.source) return;
     setBusy(true);
     setError(null);
     setMessage(null);
     try {
-      const bytes = await exportFilledPdf(source.bytes, pages, fields, pageStyles, previewValues);
-      const name = `${source.name.replace(/\.pdf$/i, "") || "document"}-filled.pdf`;
+      const bytes = await exportFilledPdf(s.source.bytes, s.pages, s.fields, s.pageStyles, s.previewValues);
+      const name = nameArg || `${s.source.name.replace(/\.pdf$/i, "") || "document"}-filled.pdf`;
       await savePdf(bytes, name);
       setMessage("Filled PDF saved.");
     } catch (cause) {
@@ -356,17 +410,20 @@ export function App() {
       onDragOver={(event) => event.preventDefault()}
       onDrop={onDrop}
     >
-      <Toolbar
-        busy={busy}
-        onNew={() => void handleNew()}
-        onOpen={() => void handleOpen()}
-        onOpenProject={() => void handleOpenProject()}
-        onSaveProject={() => void handleSaveProject()}
-        onFit={fitToWidth}
-        onExport={handleExport}
-        onSaveFilled={() => void handleSaveFilled()}
-        onPrint={() => void handlePrint()}
-      />
+       <Toolbar
+         busy={busy}
+         chatOpen={chatOpen}
+         onNew={() => void handleNew()}
+         onOpen={() => void handleOpen()}
+         onOpenProject={() => void handleOpenProject()}
+         onSaveProject={() => void handleSaveProject()}
+         onFit={fitToWidth}
+         onExport={handleExport}
+         onSaveFilled={() => void handleSaveFilled()}
+         onPrint={() => void handlePrint()}
+         onToggleChat={() => setChatOpen((v) => !v)}
+         onOpenBatch={() => setBatchOpen(true)}
+       />
 
       {visibleError ? (
         <div className="banner error" role="alert">
@@ -376,9 +433,15 @@ export function App() {
           </button>
         </div>
       ) : null}
-      {message ? <div className="banner success">{message}</div> : null}
-
-      {dirtyPromptOpen ? (
+       {message ? <div className="banner success">{message}</div> : null}
+ 
+       {batch && batch.kind !== "done" ? (
+         <div className="banner batch" data-testid="batch-status" role="status">
+           Batch: {batch.done}/{batch.total} rows{batch.row ? ` · row ${batch.row.row} ${batch.row.ok ? "ok" : "failed"}` : ""}
+         </div>
+       ) : null}
+ 
+       {dirtyPromptOpen ? (
         <DirtyPrompt
           onSave={() => decideDirty("save")}
           onDiscard={() => decideDirty("discard")}
@@ -423,7 +486,10 @@ export function App() {
         {source && doc ? <PropertyPanel /> : null}
       </div>
 
-      {busy || loading ? (
+       <ChatPanel open={chatOpen} onClose={() => setChatOpen(false)} />
+       <BatchModal open={batchOpen} onClose={() => setBatchOpen(false)} />
+ 
+       {busy || loading ? (
         <div className="busy-indicator">{loading ? "Parsing PDF…" : "Working…"}</div>
       ) : null}
 

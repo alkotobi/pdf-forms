@@ -92,7 +92,7 @@ interface Field {
   italic: boolean;
   borderWidth: number; // PDF points; 0 = no border (default)
   borderColor: string; // #rrggbb
-  backgroundColor: string; // #rrggbb
+  backgroundColor: string; // #rrggbb, or "transparent" for no fill
   textColor: string; // #rrggbb
   defaultValue?: string;
   sourceName?: string; // original AcroForm name
@@ -175,7 +175,10 @@ scope in v1.
    CropBox/rotation with `PageMeta` (`assertSameGeometry`), convert rect via
    `normalizedToPdfRect`, create an AcroForm text field, map flags, embed the
    chosen font family/style, and apply the field's border/background/text
-   colors. Text fields default to no border.
+   colors. Text fields default to no border. A `transparent` background writes
+   no `/BG` entry, so the widget renders with no fill and the page content
+   shows through; source fields imported without `/BG` keep that state on
+   re-export instead of inventing white.
    Entries with `origin: "source"` are never recreated.
 5. Dirty source fields are located by `sourceFieldIndex`, then updated in place:
    rename, type/multiline, required/read-only, font family/size/bold/italic,

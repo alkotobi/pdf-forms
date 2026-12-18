@@ -25,19 +25,40 @@ declare global {
   }
 }
 
-const RESULT_EVENT = "pdfForms.result";
-const REQUEST_EVENT = "pdfForms.request";
-// Dialogs wait on the user, so only fail if something is genuinely stuck.
-const REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
-
-const pending = new Map<
-  string,
-  {
-    resolve: (result: NativeResult) => void;
-    reject: (error: Error) => void;
-    timer: number;
-  }
->();
+ const RESULT_EVENT = "pdfForms.result";
+ const REQUEST_EVENT = "pdfForms.request";
+ const CHAT_EVENT = "pdfForms.chat";
+ const BATCH_EVENT = "pdfForms.batch";
+ // Dialogs wait on the user, so only fail if something is genuinely stuck.
+ const REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
+ 
+ export interface ChatEvent {
+   runId: string;
+   type: "busy" | "text" | "done" | "error" | "aborted";
+   text?: string;
+   message?: string;
+   sessionId?: string;
+ }
+ 
+ export interface BatchEvent {
+   kind: "start" | "row" | "done";
+   total: number;
+   done: number;
+   okCount: number;
+   row?: { row: number; output?: string; ok: boolean; error?: string };
+ }
+ 
+ const pending = new Map<
+   string,
+   {
+     resolve: (result: NativeResult) => void;
+     reject: (error: Error) => void;
+     timer: number;
+   }
+ >();
+ 
+ const chatListeners = new Set<(event: ChatEvent) => void>();
+ const batchListeners = new Set<(event: BatchEvent) => void>();
 
 let wired = false;
 let requestCounter = 0;
@@ -51,24 +72,36 @@ function nativeBridge(): NativeWireBridge | null {
   return bridge;
 }
 
-function wireNative(bridge: NativeWireBridge): void {
-  if (wired) return;
-  wired = true;
-  bridge.on(RESULT_EVENT, (data: unknown) => {
-    if (!data || typeof data !== "object") return;
-    const result = data as NativeResult;
-    if (typeof result.id !== "string") return;
-    const entry = pending.get(result.id);
-    if (!entry) return;
-    pending.delete(result.id);
-    clearTimeout(entry.timer);
-    if (result.ok) {
-      entry.resolve(result);
-    } else {
-      entry.reject(new Error(result.error ?? "Native request failed"));
-    }
-  });
-}
+ function wireNative(bridge: NativeWireBridge): void {
+   if (wired) return;
+   wired = true;
+   bridge.on(RESULT_EVENT, (data: unknown) => {
+     if (!data || typeof data !== "object") return;
+     const result = data as NativeResult;
+     if (typeof result.id !== "string") return;
+     const entry = pending.get(result.id);
+     if (!entry) return;
+     pending.delete(result.id);
+     clearTimeout(entry.timer);
+     if (result.ok) {
+       entry.resolve(result);
+     } else {
+       entry.reject(new Error(result.error ?? "Native request failed"));
+     }
+   });
+   bridge.on(CHAT_EVENT, (data: unknown) => {
+     if (!data || typeof data !== "object") return;
+     const ev = data as ChatEvent;
+     if (typeof ev.runId !== "string" || typeof ev.type !== "string") return;
+     for (const fn of chatListeners) fn(ev);
+   });
+   bridge.on(BATCH_EVENT, (data: unknown) => {
+     if (!data || typeof data !== "object") return;
+     const ev = data as BatchEvent;
+     if (typeof ev.kind !== "string") return;
+     for (const fn of batchListeners) fn(ev);
+   });
+ }
 
 function nativeRequest(payload: Record<string, unknown>): Promise<NativeResult> {
   const bridge = nativeBridge();
@@ -88,6 +121,43 @@ function nativeRequest(payload: Record<string, unknown>): Promise<NativeResult> 
 
 export function isNativeView(): boolean {
   return nativeBridge() !== null;
+}
+
+ export function onChatEvent(handler: (event: ChatEvent) => void): () => void {
+   const bridge = nativeBridge();
+   if (bridge) wireNative(bridge);
+   chatListeners.add(handler);
+   return () => {
+     chatListeners.delete(handler);
+   };
+ }
+ 
+ export function onBatchEvent(handler: (event: BatchEvent) => void): () => void {
+   const bridge = nativeBridge();
+   if (bridge) wireNative(bridge);
+   batchListeners.add(handler);
+   return () => {
+     batchListeners.delete(handler);
+   };
+ }
+
+export async function sendChat(prompt: string, model: string): Promise<string> {
+  const result = (await nativeRequest({ op: "chatSend", prompt, model })) as NativeResult & {
+    runId?: string;
+  };
+  if (!result.runId) throw new Error("Chat did not return a run id");
+  return result.runId;
+}
+
+export async function abortChat(runId: string): Promise<void> {
+  await nativeRequest({ op: "chatAbort", runId });
+}
+
+export async function listChatModels(): Promise<Array<{ providerID: string; id: string; name: string }>> {
+  const result = (await nativeRequest({ op: "chatModels" })) as NativeResult & {
+    models?: Array<{ providerID: string; id: string; name: string }>;
+  };
+  return Array.isArray(result.models) ? result.models : [];
 }
 
 function base64ToBytes(base64: string): Uint8Array {
@@ -341,4 +411,38 @@ export async function printPdf(bytes: Uint8Array, name: string): Promise<void> {
     };
     document.body.append(iframe);
   });
+}
+
+export async function pickXlsxPath(): Promise<{ path: string; name: string } | null> {
+  const result = (await nativeRequest({ op: "batchPickXlsx" })) as NativeResult & { path?: string; name?: string };
+  if (result.canceled) return null;
+  if (!result.path) throw new Error("No Excel path returned");
+  return { path: result.path, name: result.name ?? result.path };
+}
+
+export async function pickOutputFolder(): Promise<{ path: string } | null> {
+  const result = (await nativeRequest({ op: "batchPickOutputDir" })) as NativeResult & { path?: string };
+  if (result.canceled) return null;
+  if (!result.path) throw new Error("No folder path returned");
+  return { path: result.path };
+}
+
+export async function batchExcelRead(args: Record<string, unknown>): Promise<unknown> {
+  const result = (await nativeRequest({ op: "batchExcelRead", args })) as NativeResult & { data?: unknown };
+  return result.data;
+}
+
+export async function batchMappingSuggest(args: Record<string, unknown>): Promise<unknown> {
+  const result = (await nativeRequest({ op: "batchMappingSuggest", args })) as NativeResult & { data?: unknown };
+  return result.data;
+}
+
+export async function batchPreviewRun(args: Record<string, unknown>): Promise<unknown> {
+  const result = (await nativeRequest({ op: "batchPreview", args })) as NativeResult & { data?: unknown };
+  return result.data;
+}
+
+export async function batchFillSaveRun(args: Record<string, unknown>): Promise<unknown> {
+  const result = (await nativeRequest({ op: "batchFillSave", args })) as NativeResult & { data?: unknown };
+  return result.data;
 }

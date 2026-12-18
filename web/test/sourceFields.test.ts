@@ -116,6 +116,25 @@ describe("readSourceFields", () => {
     expectClose(importedNotes.rect.h, expectedNotes.h);
   });
 
+  it("imports a widget without a background color as transparent", async () => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([600, 800]);
+    const field = doc.getForm().createTextField("notes");
+    field.addToPage(page, { x: 50, y: 60, width: 200, height: 30 });
+    const widget = field.acroField.getWidgets()[0];
+    if (!widget) throw new Error("missing fixture widget");
+    widget.getOrCreateAppearanceCharacteristics().dict.delete(PDFName.of("BG"));
+
+    const pages: PageMeta[] = [
+      { index: 0, width: 600, height: 800, crop: page.getCropBox(), rotation: 0 },
+    ];
+    const bytes = await doc.save();
+    const imported = await readSourceFields(bytes, pages);
+    const importedField = imported.fields[0];
+    if (!importedField) throw new Error("missing imported field");
+    expect(importedField.backgroundColor).toBe("transparent");
+  });
+
   it("finds a widget without a /P page reference through its page annotations", async () => {
     const doc = await PDFDocument.create();
     const page = doc.addPage([600, 800]);

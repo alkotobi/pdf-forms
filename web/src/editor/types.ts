@@ -76,7 +76,7 @@ export interface Field {
   borderWidth: number;
   /** Border color as `#rrggbb`; only visible when `borderWidth > 0`. */
   borderColor: string;
-  /** Widget fill color as `#rrggbb`. */
+  /** Widget fill color as `#rrggbb`, or `transparent` for no fill. */
   backgroundColor: string;
   /** Field text color as `#rrggbb`. */
   textColor: string;

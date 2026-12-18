@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { useEditorStore } from "../editor/store";
 import type { Field, PageMeta } from "../editor/types";
 import { isNativeView, pickImageFile } from "../platform/bridge";
+import { TRANSPARENT_BACKGROUND } from "../pdf/colors";
 import { FontControls } from "./FontControls";
 
 const MAX_PAGE_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -25,6 +26,7 @@ function FieldControls({ field, source }: { field: Field; source: boolean }) {
   const renameField = useEditorStore((state) => state.renameField);
   const fields = useEditorStore((state) => state.fields);
   const isBarcode = field.type === "barcode";
+  const transparentBackground = field.backgroundColor === TRANSPARENT_BACKGROUND;
   const sourceCandidates = fields.filter(
     (candidate) => candidate.origin === "editor" && (candidate.type === "text" || candidate.type === "multiline"),
   );
@@ -144,11 +146,30 @@ function FieldControls({ field, source }: { field: Field; source: boolean }) {
           <span>Background</span>
           <input
             type="color"
-            value={field.backgroundColor}
+            value={transparentBackground ? "#ffffff" : field.backgroundColor}
+            disabled={transparentBackground}
             data-testid="field-background-color"
             onChange={(event) => updateField(field.id, { backgroundColor: event.target.value })}
           />
         </label>
+
+        {!isBarcode ? (
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={transparentBackground}
+              data-testid="field-background-transparent"
+              onChange={(event) =>
+                updateField(field.id, {
+                  backgroundColor: event.target.checked
+                    ? TRANSPARENT_BACKGROUND
+                    : "#ffffff",
+                })
+              }
+            />
+            <span>Transparent background</span>
+          </label>
+        ) : null}
 
         {!isBarcode ? (
           <label className="field">

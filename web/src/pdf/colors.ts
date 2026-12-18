@@ -4,6 +4,13 @@ import { rgb } from "pdf-lib";
 
 export type RgbComponents = [number, number, number];
 
+/** Sentinel background value: the widget draws no fill, so the page shows through. */
+export const TRANSPARENT_BACKGROUND = "transparent";
+
+export function isTransparentBackground(color: string): boolean {
+  return color === TRANSPARENT_BACKGROUND;
+}
+
 /** Convert `#rrggbb` to a pdf-lib RGB color, falling back when malformed. */
 export function hexToRgb(hex: string, fallback: RgbComponents): ReturnType<typeof rgb> {
   const match = /^#?([0-9a-f]{6})$/i.exec(hex.trim());

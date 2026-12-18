@@ -9,6 +9,8 @@ package main
 int nvgo_open_pdf(const char *message, char **out_path);
 int nvgo_open_image(const char *message, char **out_path);
 int nvgo_open_project(const char *message, char **out_path);
+int nvgo_open_xlsx(const char *message, char **out_path);
+int nvgo_open_folder(const char *message, char **out_path);
 int nvgo_save_pdf(const char *message, const char *default_name, char **out_path);
 int nvgo_save_project(const char *message, const char *default_name, char **out_path);
 int nvgo_print_pdf(const char *path);
@@ -79,6 +81,32 @@ func platformSaveProject(defaultName string) (string, bool, error) {
 
 	var out *C.char
 	if C.nvgo_save_project(message, name, &out) == 0 || out == nil {
+		return "", false, nil
+	}
+	path := C.GoString(out)
+	C.free(unsafe.Pointer(out))
+	return path, true, nil
+}
+
+func platformOpenXLSX() (string, bool, error) {
+	message := C.CString("Open an Excel file")
+	defer C.free(unsafe.Pointer(message))
+
+	var out *C.char
+	if C.nvgo_open_xlsx(message, &out) == 0 || out == nil {
+		return "", false, nil
+	}
+	path := C.GoString(out)
+	C.free(unsafe.Pointer(out))
+	return path, true, nil
+}
+
+func platformOpenFolder() (string, bool, error) {
+	message := C.CString("Choose output folder")
+	defer C.free(unsafe.Pointer(message))
+
+	var out *C.char
+	if C.nvgo_open_folder(message, &out) == 0 || out == nil {
 		return "", false, nil
 	}
 	path := C.GoString(out)

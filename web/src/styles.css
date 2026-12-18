@@ -197,11 +197,18 @@ select {
   border-color: #f3c9c2;
 }
 
-.banner.success {
-  background: var(--success-soft);
-  color: var(--success);
-  border-color: #bfe3cf;
-}
+ .banner.success {
+   background: var(--success-soft);
+   color: var(--success);
+   border-color: #bfe3cf;
+ }
+ 
+ .banner.batch {
+   background: #eef4ff;
+   color: #264a8a;
+   border-color: #c9d8f5;
+   font-variant-numeric: tabular-nums;
+ }
 
 .banner-close {
   border: 0;
@@ -782,3 +789,34 @@ select {
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* Batch modal */
+.modal {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  padding: 20px;
+  width: min(980px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+.modal-header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom: 14px; }
+.modal-header h2 { margin:0; font-size:18px; }
+.modal-actions { display:flex; justify-content:flex-end; gap:10px; margin-top:16px; }
+.batch-grid { display:grid; grid-template-columns: minmax(0,1fr) 140px 180px 140px; gap:12px; align-items:end; margin-bottom: 10px; }
+.batch-small input, .batch-small select { width:100%; }
+.batch-row { display:flex; gap:8px; align-items:center; }
+.batch-row input { flex:1; }
+.batch-actions-inline { display:flex; flex-direction:column; }
+.batch-meta { margin: 8px 0 12px; font-size:12px; }
+.batch-mapping-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin: 10px 0 8px; }
+.batch-table-wrap { overflow:auto; border:1px solid var(--border); border-radius:8px; margin-bottom: 12px; }
+.batch-table { width:100%; border-collapse: collapse; font-size: 13px; }
+.batch-table th, .batch-table td { padding: 8px 10px; border-bottom:1px solid var(--border); text-align:left; vertical-align:middle; }
+.batch-table th { background: var(--surface-2); color: var(--muted); font-size: 11px; text-transform:uppercase; letter-spacing:.04em; }
+.batch-table select { width:100%; padding:6px 8px; border:1px solid var(--border); border-radius:6px; background: var(--surface-2); }
+.batch-col-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12px; }
+.batch-preview pre, .batch-result pre { margin:8px 0 0; padding:10px; background: var(--surface-2); border:1px solid var(--border); border-radius:8px; overflow:auto; font-size:11px; max-height:180px; }
+.batch-preview, .batch-result { margin-top: 12px; font-size: 13px; }
+@media (max-width: 900px) { .batch-grid { grid-template-columns: 1fr; } }

@@ -2,12 +2,17 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
+
+	"pdf-forms/internal/aichat"
 )
 
 // Keep the base64 payload that crosses the JS bridge bounded.
@@ -25,22 +30,39 @@ var (
 	savePDFDialog     = platformSavePDF
 	saveProjectDialog = platformSaveProject
 	printPDFFile      = platformPrintPDF
+	grantPickedPath   = func(string) {} // grants a user-chosen file path
 )
+
+type controlService interface {
+	AllowFile(string)
+	AllowDir(string)
+	ExcelRead(json.RawMessage) (any, error)
+	BatchPreview(json.RawMessage) (any, error)
+	BatchFillSave(json.RawMessage) (any, error)
+	MappingSuggest(json.RawMessage) (any, error)
+}
+
+var controlSvc controlService
 
 type nativeWindow interface {
 	Send(event, payload string)
 }
 
 type nativeRequest struct {
-	ID    string `json:"id"`
-	Op    string `json:"op"`
-	Name  string `json:"name"`
-	Bytes string `json:"bytes"`
+	ID     string          `json:"id"`
+	Op     string          `json:"op"`
+	Name   string          `json:"name"`
+	Bytes  string          `json:"bytes"`
+	Prompt string          `json:"prompt"`
+	Model  string          `json:"model"`
+	RunID  string          `json:"runId"`
+	Args   json.RawMessage `json:"args,omitempty"`
 }
 
 func handleNativeMessage(
 	logger *slog.Logger,
 	win nativeWindow,
+	chat *aichat.Service,
 	event string,
 	raw string,
 ) {
@@ -76,6 +98,24 @@ func handleNativeMessage(
 		saveNativeProject(logger, win, req)
 	case "printPdf":
 		printNativePDF(logger, win, req)
+	case "chatSend":
+		chatSend(logger, win, chat, req)
+	case "chatAbort":
+		chatAbort(win, chat, req)
+	case "chatModels":
+		chatModels(logger, win, chat, req)
+	case "batchPickXlsx":
+		pickPathDialog(logger, win, req.ID, "XLSX", platformOpenXLSX, true)
+	case "batchPickOutputDir":
+		pickPathDialog(logger, win, req.ID, "Folder", platformOpenFolder, false)
+	case "batchExcelRead":
+		batchCall(win, req, func(s controlService, args json.RawMessage) (any, error) { return s.ExcelRead(args) })
+	case "batchMappingSuggest":
+		batchCall(win, req, func(s controlService, args json.RawMessage) (any, error) { return s.MappingSuggest(args) })
+	case "batchPreview":
+		batchCall(win, req, func(s controlService, args json.RawMessage) (any, error) { return s.BatchPreview(args) })
+	case "batchFillSave":
+		batchCall(win, req, func(s controlService, args json.RawMessage) (any, error) { return s.BatchFillSave(args) })
 	default:
 		nativeReply(win, map[string]any{
 			"id":    req.ID,
@@ -115,6 +155,7 @@ func openNativeFile(
 		nativeReply(win, map[string]any{"id": id, "ok": true, "canceled": true})
 		return
 	}
+	grantPickedPath(path)
 
 	if info, statErr := os.Stat(path); statErr == nil && info.Size() > maxBytes {
 		nativeReply(win, map[string]any{
@@ -210,6 +251,7 @@ func saveNativeFile(
 		nativeReply(win, map[string]any{"id": req.ID, "ok": true, "canceled": true})
 		return
 	}
+	grantPickedPath(path)
 
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		logger.Error("write "+label, "path", path, "err", err)
@@ -278,6 +320,45 @@ func nativeReply(win nativeWindow, payload map[string]any) {
 	win.Send("pdfForms.result", string(encoded))
 }
 
+func chatSend(logger *slog.Logger, win nativeWindow, chat *aichat.Service, req nativeRequest) {
+	if chat == nil {
+		nativeReply(win, map[string]any{"id": req.ID, "ok": false, "error": "AI chat unavailable"})
+		return
+	}
+	runID, err := chat.Start(req.Prompt, req.Model)
+	if err != nil {
+		logger.Warn("chat start failed", "err", err)
+		nativeReply(win, map[string]any{"id": req.ID, "ok": false, "error": err.Error()})
+		return
+	}
+	nativeReply(win, map[string]any{"id": req.ID, "ok": true, "runId": runID})
+}
+
+func chatAbort(win nativeWindow, chat *aichat.Service, req nativeRequest) {
+	if chat == nil {
+		nativeReply(win, map[string]any{"id": req.ID, "ok": true, "aborted": false})
+		return
+	}
+	aborted := chat.Abort(strings.TrimSpace(req.RunID))
+	nativeReply(win, map[string]any{"id": req.ID, "ok": true, "aborted": aborted})
+}
+
+func chatModels(logger *slog.Logger, win nativeWindow, chat *aichat.Service, req nativeRequest) {
+	if chat == nil {
+		nativeReply(win, map[string]any{"id": req.ID, "ok": false, "error": "AI chat unavailable"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	models, err := chat.Models(ctx)
+	if err != nil {
+		logger.Warn("chat models failed", "err", err)
+		nativeReply(win, map[string]any{"id": req.ID, "ok": false, "error": err.Error()})
+		return
+	}
+	nativeReply(win, map[string]any{"id": req.ID, "ok": true, "models": models})
+}
+
 func tooLargeMessage(label string, size, limit int64) string {
 	return fmt.Sprintf(
 		"%s is too large (%d MB); the desktop bridge limit is %d MB",
@@ -285,4 +366,43 @@ func tooLargeMessage(label string, size, limit int64) string {
 		size/(1<<20),
 		limit/(1<<20),
 	)
+}
+
+func pickPathDialog(logger *slog.Logger, win nativeWindow, id, label string, dialog func() (string, bool, error), isFile bool) {
+	path, picked, err := dialog()
+	if err != nil {
+		logger.Error(label+" dialog", "err", err)
+		nativeReply(win, map[string]any{"id": id, "ok": false, "error": err.Error()})
+		return
+	}
+	if !picked {
+		nativeReply(win, map[string]any{"id": id, "ok": true, "canceled": true})
+		return
+	}
+	if isFile {
+		grantPickedPath(path)
+	} else {
+		grantPickedPath(path)
+		if controlSvc != nil {
+			controlSvc.AllowDir(path)
+		}
+	}
+	nativeReply(win, map[string]any{"id": id, "ok": true, "canceled": false, "path": path, "name": filepath.Base(path)})
+}
+
+func batchCall(win nativeWindow, req nativeRequest, fn func(controlService, json.RawMessage) (any, error)) {
+	if controlSvc == nil {
+		nativeReply(win, map[string]any{"id": req.ID, "ok": false, "error": "batch service unavailable"})
+		return
+	}
+	args := req.Args
+	if len(args) == 0 {
+		args = []byte("{}")
+	}
+	data, err := fn(controlSvc, args)
+	if err != nil {
+		nativeReply(win, map[string]any{"id": req.ID, "ok": false, "error": err.Error()})
+		return
+	}
+	nativeReply(win, map[string]any{"id": req.ID, "ok": true, "data": data})
 }

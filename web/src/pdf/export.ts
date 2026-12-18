@@ -13,7 +13,7 @@ import {
   type PDFPage,
 } from "pdf-lib";
 import type { Field, PageMeta, PageStyle } from "../editor/types";
-import { hexToComponents, hexToRgb } from "./colors";
+import { hexToComponents, hexToRgb, isTransparentBackground } from "./colors";
 import { normalizeRotation, normalizedToPdfRect } from "./coords";
 import { standardFontFor } from "./fonts";
 import { applyPageBackgrounds } from "./pageBackground";
@@ -189,6 +189,7 @@ async function applySourceFieldEdits(
       0,
       field.fontSize,
     )} Tf`;
+    const transparent = isTransparentBackground(field.backgroundColor);
 
     target.acroField.setDefaultAppearance(defaultAppearance);
     const widgets = target.acroField.getWidgets();
@@ -196,7 +197,12 @@ async function applySourceFieldEdits(
       widget.getOrCreateBorderStyle().setWidth(borderWidth);
       const characteristics = widget.getOrCreateAppearanceCharacteristics();
       characteristics.setBorderColor(borderColor);
-      characteristics.setBackgroundColor(backgroundColor);
+      if (transparent) {
+        // No /BG entry: viewers draw no fill and the page shows through.
+        characteristics.dict.delete(PDFName.of("BG"));
+      } else {
+        characteristics.setBackgroundColor(backgroundColor);
+      }
       widget.setDefaultAppearance(defaultAppearance);
     }
 
@@ -288,7 +294,11 @@ function addTextField(
     font,
     borderWidth,
     borderColor: borderWidth > 0 ? hexToRgb(field.borderColor, DEFAULT_BORDER_COLOR) : undefined,
-    backgroundColor: hexToRgb(field.backgroundColor, DEFAULT_BACKGROUND_COLOR),
+    // Passing the key with `undefined` skips pdf-lib's white-background default,
+    // so the widget gets no /BG and renders transparent.
+    backgroundColor: isTransparentBackground(field.backgroundColor)
+      ? undefined
+      : hexToRgb(field.backgroundColor, DEFAULT_BACKGROUND_COLOR),
     textColor: hexToRgb(field.textColor, DEFAULT_TEXT_COLOR),
   });
   textField.setFontSize(field.fontSize);
